@@ -50,6 +50,74 @@ const netScores = (gross, ph, si, multiStroke, r8) => {
   });
 };
 const playOrder = (start) => Array.from({ length: 18 }, (_, i) => (start - 1 + i) % 18);
+
+/* ---- CANCHA POR VUELTA (una vuelta cerrada por mantenimiento) ----
+   Si la cancha tiene una vuelta cerrada, igual se juegan 18 hoyos: se pasa DOS
+   VECES por la vuelta abierta. "ida" = del 1 al 9 dos veces; "vuelta" = del 10
+   al 18 dos veces.
+
+   La app arma la tarjeta de ESA fecha con 18 casillas, como siempre, y todo lo
+   demás (cálculo, auditoría, estadísticas, cara a cara) usa esa tarjeta:
+   - La primera pasada ocupa las casillas de sus propios hoyos (1–9 o 10–18),
+     con el par y el stroke index EXACTAMENTE como están en la tarjeta.
+   - La segunda pasada ocupa las otras nueve casillas: los mismos hoyos, el
+     mismo par, y el stroke index "gemelo", el de al lado (el 1 con el 2, el 3
+     con el 4…). En una cancha normal cada vuelta tiene los impares o los pares,
+     así que el gemelo es exactamente el número que falta.
+   Así los strokes caen siempre en los hoyos más difíciles —la primera vez como
+   en la tarjeta— y el total da exacto. Repetir el mismo índice en las dos
+   pasadas daría strokes de más: quien recibe 5 recibiría 6 (los hoyos de SI 1,
+   3 y 5, dos veces).
+   Las apuestas, el bye y el orden de juego no cambian: con la "ida" se sale
+   por el 1 y con la "vuelta" por el 10, igual que un grupo que sale por el 10. */
+const RECORRIDOS = {
+  "18": { nombre: "Los 18 hoyos", corto: "18 hoyos" },
+  ida: { nombre: "Solo del 1 al 9, dos veces", corto: "Del 1 al 9, dos veces" },
+  vuelta: { nombre: "Solo del 10 al 18, dos veces", corto: "Del 10 al 18, dos veces" },
+};
+const esPorVuelta = (recorrido) => recorrido === "ida" || recorrido === "vuelta";
+// Con una sola vuelta abierta, todos salen por ella: no hay salida que elegir.
+const salidaFija = (recorrido) => (recorrido === "ida" ? 1 : recorrido === "vuelta" ? 10 : null);
+function canchaDeLaFecha(course, recorrido) {
+  if (!course || !esPorVuelta(recorrido) || (course.pars || []).length !== 18 || (course.strokes || []).length !== 18) return course;
+  const nueve = (desde) => Array.from({ length: 9 }, (_, i) => desde + i);
+  const abiertos = recorrido === "ida" ? nueve(0) : nueve(9);   // casillas de la primera pasada
+  const otras = recorrido === "ida" ? nueve(9) : nueve(0);      // casillas de la segunda pasada
+  const si = course.strokes;
+  // ¿La vuelta abierta tiene justo los impares (1,3…17) o justo los pares
+  // (2,4…18)? Es lo normal, y ahí el gemelo es el número de al lado.
+  const ordenados = abiertos.map((h) => si[h]).sort((a, b) => a - b);
+  const limpia = ordenados.every((v, i) => v === ordenados[0] + 2 * i) && (ordenados[0] === 1 || ordenados[0] === 2);
+  // Si no (una tarjeta rara), se ordenan los nueve por dificultad y cada hoyo
+  // toma el par de índices 2r−1 y 2r: la primera pasada el impar, la segunda el
+  // par. Igual quedan los 18 índices distintos y el total de strokes exacto.
+  const rango = {};
+  [...abiertos].sort((a, b) => si[a] - si[b]).forEach((h, i) => (rango[h] = i + 1));
+  const primera = (h) => (limpia ? si[h] : 2 * rango[h] - 1);
+  const gemelo = (h) => (limpia ? (si[h] % 2 ? si[h] + 1 : si[h] - 1) : 2 * rango[h]);
+  const pars = new Array(18), strokes = new Array(18), hoyoReal = new Array(18), segundaPasada = new Array(18).fill(false);
+  abiertos.forEach((h, i) => {
+    const o = otras[i];
+    pars[h] = course.pars[h]; strokes[h] = primera(h); hoyoReal[h] = h + 1;
+    pars[o] = course.pars[h]; strokes[o] = gemelo(h); hoyoReal[o] = h + 1; segundaPasada[o] = true;
+  });
+  return { ...course, pars, strokes, hoyoReal, segundaPasada, recorrido };
+}
+// La cancha de una fecha o evento guardado, ya armada según cómo se jugó.
+const canchaDe = (courses, r) => canchaDeLaFecha((courses || []).find((c) => c.id === (r && r.courseId)), r && r.recorrido);
+/* El número de hoyo que se muestra para una casilla. En una fecha normal es la
+   casilla misma; jugando una vuelta dos veces es el hoyo REAL de la cancha, y
+   la segunda pasada se avisa aparte. */
+const nroHoyo = (course, h) => (course && course.hoyoReal ? course.hoyoReal[h] : h + 1);
+const esSegundaPasada = (course, h) => !!(course && course.segundaPasada && course.segundaPasada[h]);
+const nombreHoyo = (course, h) => `${nroHoyo(course, h)}${esSegundaPasada(course, h) ? " (2ª pasada)" : ""}`;
+/* La Regla 8 se marca por hoyo REAL de la cancha. Jugando una vuelta dos
+   veces, un hoyo marcado aparece en dos casillas, y aplica en las dos. */
+const casillasRegla8 = (hoyos, course) => {
+  const hs = (hoyos || []).map(Number);
+  if (course && course.hoyoReal) return new Set(course.hoyoReal.map((n, s) => (hs.includes(n) ? s : -1)).filter((s) => s >= 0));
+  return new Set(hs.map((h) => h - 1));
+};
 /* Todo lo que se LISTA por fecha va de la más reciente a la más antigua.
    Las evoluciones (gráficos de progreso) usan el orden inverso. */
 const masRecientePrimero = (a, b) => String(b.date || "").localeCompare(String(a.date || ""));
@@ -179,7 +247,7 @@ function computeEvent(event, course, rules) {
   // que nadie lo hubiera pedido.
   const tieHoles = (rules.regla8Holes && rules.regla8Holes.length ? rules.regla8Holes : []) || [];
   const r8 = rules.regla8 && tieHoles.length
-    ? { holes: new Set(tieHoles.map((h) => h - 1)), pars: course.pars || [] }
+    ? { holes: casillasRegla8(tieHoles, course), pars: course.pars || [] }
     : null;
   const multiStroke = !!rules.multiStroke;
   // adjusted handicaps
@@ -389,7 +457,7 @@ function roundShareText(round, { communityName, courseName, currency = "S/." } =
   const rows = res.rows || [];
   const L = [];
   L.push(`⛳ *${round.eventName || "Ronda"}*`);
-  L.push(`${round.date}${courseName ? " · " + courseName : ""}`);
+  L.push(`${round.date}${courseName ? " · " + courseName : ""}${esPorVuelta(round.recorrido) ? ` (${RECORRIDOS[round.recorrido].corto.toLowerCase()})` : ""}`);
   if (communityName) L.push(communityName);
   L.push("");
   if (res.simple) {
@@ -771,7 +839,7 @@ function auditarFecha(round, course, rondasPrevias = []) {
   const si = (course && course.strokes) || [];
   const pars = (course && course.pars) || [];
   const r8 = rg.regla8 && (rg.regla8Holes || []).length
-    ? { holes: new Set((rg.regla8Holes || []).map((h) => h - 1)), pars } : null;
+    ? { holes: casillasRegla8(rg.regla8Holes, course), pars } : null;
 
   const jugadores = [];
   (round.teams || []).forEach((t) => (t.players || []).forEach((p) => jugadores.push({ ...p, grupo: t.id, start: t.start })));
@@ -810,7 +878,7 @@ function auditarFecha(round, course, rondasPrevias = []) {
   tarjetas.forEach((t) => {
     if (!t.completa) avisos.push({ tono: "error", txt: `${t.name}: la tarjeta no tiene los 18 hoyos completos.` });
     const raros = t.gross.map((g, i) => ({ g, i })).filter((x) => x.g != null && (x.g < 1 || x.g > 12));
-    if (raros.length) avisos.push({ tono: "revisar", txt: `${t.name}: golpes poco creíbles en el hoyo ${raros.map((x) => x.i + 1).join(", ")} (${raros.map((x) => x.g).join(", ")}).` });
+    if (raros.length) avisos.push({ tono: "revisar", txt: `${t.name}: golpes poco creíbles en el hoyo ${raros.map((x) => nombreHoyo(course, x.i)).join(", ")} (${raros.map((x) => x.g).join(", ")}).` });
     if (!t.enResultados) avisos.push({ tono: "error", txt: `${t.name} está en la tarjeta pero no en los resultados.` });
   });
   (round.teams || []).forEach((t) => {
@@ -837,7 +905,9 @@ function playerScoreStats(meId, rounds, courses) {
   const counts = { ace: 0, albatros: 0, eagle: 0, birdie: 0, par: 0, bogey: 0, double: 0, triple: 0 };
   let holes = 0;
   rounds.forEach((r) => {
-    const course = courses.find((c) => c.id === r.courseId);
+    // La tarjeta de ESA fecha: jugando una vuelta dos veces, la casilla 10 es
+    // el hoyo 1 otra vez, con su par (no el par del hoyo 10).
+    const course = canchaDe(courses, r);
     if (!course) return;
     r.teams.forEach((t) => t.players.forEach((p) => {
       if (p.id !== meId) return;
@@ -856,11 +926,15 @@ function playerHoleStats(meId, rounds, courseId, courses) {
   rounds.filter((r) => r.courseId === courseId).forEach((r) => {
     let mp = null; r.teams.forEach((t) => t.players.forEach((p) => { if (p.id === meId) mp = p; }));
     if (!mp) return;
+    // Cada golpe va al hoyo REAL de la cancha. Jugando del 1 al 9 dos veces,
+    // la casilla 10 es el hoyo 1: suma al 1, no al 10 (que ese día estaba cerrado).
+    const tarjeta = canchaDeLaFecha(course, r.recorrido);
     let contó = false;
     mp.gross.forEach((g, h) => {
       const v = parseInt(g);
       if (!v) return;
-      suma[h] += v - course.pars[h]; veces[h]++; contó = true;
+      const real = nroHoyo(tarjeta, h) - 1;
+      suma[real] += v - tarjeta.pars[h]; veces[real]++; contó = true;
     });
     if (contó) vueltas++;
   });
@@ -964,7 +1038,8 @@ function headToHead(aId, bId, rounds, communityId, courses = [], reglasComunidad
         dato[p.id].gross = p.gross.reduce((s, g) => s + (parseInt(g) || 0), 0);
         dato[p.id].hcp = parseInt(p.hcp) || 0;
       }));
-      const curso = courses.find((c) => c.id === r.courseId);
+      // La tarjeta de ESA fecha (si se jugó una vuelta dos veces, la de esa forma).
+      const curso = canchaDe(courses, r);
       const match = matchHoyoAHoyo(aId, bId, r, curso, reglasComunidad);
       // El neto de la fecha es el del match: los golpes menos los strokes que
       // recibió en ese cara a cara. Así el total es exactamente la suma de los
@@ -1014,7 +1089,7 @@ function matchHoyoAHoyo(aId, bId, round, course, reglasComunidad) {
   const pct = rg.rulePct ?? 100;
   const multi = !!rg.multiStroke;
   const r8 = rg.regla8 && (rg.regla8Holes || []).length
-    ? { holes: new Set((rg.regla8Holes || []).map((h) => h - 1)), pars: course.pars || [] } : null;
+    ? { holes: casillasRegla8(rg.regla8Holes, course), pars: course.pars || [] } : null;
   const todos = [];
   (round.teams || []).forEach((t) => (t.players || []).forEach((p) => todos.push(p)));
   const pa = todos.find((p) => p.id === aId), pb = todos.find((p) => p.id === bId);
@@ -1031,7 +1106,8 @@ function matchHoyoAHoyo(aId, bId, round, course, reglasComunidad) {
   const sa = strDe(pa), sb = strDe(pb);
   const start = round.results.eventStart || 1;
   const hoyos = playOrder(start).map((h) => ({
-    hoyo: h + 1, par: (course.pars || [])[h] ?? null, si: course.strokes[h],
+    hoyo: h + 1, nro: nroHoyo(course, h), segunda: esSegundaPasada(course, h),
+    par: (course.pars || [])[h] ?? null, si: course.strokes[h],
     aGross: parseInt(pa.gross[h]) || null, bGross: parseInt(pb.gross[h]) || null,
     aNet: na[h], bNet: nb[h], aStr: sa[h], bStr: sb[h],
     gana: na[h] < nb[h] ? "a" : nb[h] < na[h] ? "b" : null,
@@ -1772,11 +1848,14 @@ function HoleHeader({ course }) {
   return (
     <>
       <div style={{ ...cellHead, textAlign: "left", paddingLeft: 10 }}>Hoyo</div>
-      {course.pars.map((_, i) => <div key={i} style={cellHead}>{i + 1}</div>)}
+      {course.pars.map((_, i) => <div key={i} style={cabeceraHoyo(course, i)} title={nombreHoyo(course, i)}>{nroHoyo(course, i)}</div>)}
     </>
   );
 }
 const cellHead = { background: C.greenDeep, color: C.lime, fontWeight: 700, fontSize: 12, textAlign: "center", padding: "7px 0", minWidth: 30 };
+// Cabecera de un hoyo en las grillas. Jugando una vuelta dos veces, la segunda
+// pasada va en dorado: los números se repiten y así se distinguen de un vistazo.
+const cabeceraHoyo = (course, i) => (esSegundaPasada(course, i) ? { ...cellHead, background: "#5c4a12", color: "#f3d58a" } : cellHead);
 
 /* ---------------- PASO: ENTRADA DE SCORES ---------------- */
 function ScoreMatrix({ event, course, onChange }) {
@@ -1875,7 +1954,10 @@ function partialGroupSummary(course, playerList, scores, rulePct, start = 1, mul
     const cortoP = nombresCortos(nums.map((p) => p.id), nums.map((p) => ({ id: p.id, name: p.name })));
     pairs = prs.map((pr, i) => ({ label: cortoP(pr[0].id) + " & " + cortoP(pr[1].id), ...pPts[i] }));
   }
-  return { holes: filledSet.size, ph, players: nums, pts, gross, pairs, byeFrom: byeHoles ? byeHoles[0] + 1 : null, pairByeFrom: pairByeHoles ? pairByeHoles[0] + 1 : null };
+  // "desde el hoyo X" con el número real (jugando una vuelta dos veces, la
+  // casilla 12 es el hoyo 3 de la segunda pasada).
+  return { holes: filledSet.size, ph, players: nums, pts, gross, pairs,
+    byeFrom: byeHoles ? nombreHoyo(course, byeHoles[0]) : null, pairByeFrom: pairByeHoles ? nombreHoyo(course, pairByeHoles[0]) : null };
 }
 
 function GroupLiveSummary({ course, playerList, scores, rulePct, start = 1, multiStroke = false }) {
@@ -2085,23 +2167,41 @@ function HoleByHole({ course, start, playerList, scores, rulePct, onSet, multiSt
 
   return (
     <div>
-      {/* progreso: un punto por hoyo en orden de juego */}
-      <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginBottom: 12 }}>
-        {order.map((oh, i) => {
+      {/* progreso: un punto por hoyo en orden de juego. Jugando una vuelta dos
+          veces, los números son los hoyos reales y cada pasada va en su propia
+          fila (en el celular, si no, la segunda se partía en dos líneas). */}
+      {(() => {
+        const punto = (oh, i) => {
           const cur = i === pos;
           const filled = holeDone(oh);
           return (
-            <button key={oh} onClick={() => setPos(i)} title={`Hoyo ${oh + 1}`} style={{
+            <button key={oh} onClick={() => setPos(i)} title={`Hoyo ${nombreHoyo(course, oh)}`} style={{
               border: "none", cursor: "pointer", width: 26, height: 26, borderRadius: 8, fontSize: 11, fontWeight: 700,
               background: cur ? C.gold : filled ? C.green : C.creamDk,
-              color: cur ? "#2c2003" : filled ? C.cream : "#9aa69e" }}>{oh + 1}</button>
+              color: cur ? "#2c2003" : filled ? C.cream : "#9aa69e" }}>{nroHoyo(course, oh)}</button>
           );
-        })}
-      </div>
+        };
+        if (!course.hoyoReal) return <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginBottom: 12 }}>{order.map(punto)}</div>;
+        return (
+          <div style={{ display: "grid", gap: 4, marginBottom: 12 }}>
+            {[0, 9].map((desde) => (
+              <div key={desde} data-pasada={desde === 0 ? 1 : 2} style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+                <span style={{ width: 22, fontSize: 11, fontWeight: 700, color: C.gold }}>{esSegundaPasada(course, order[desde]) ? "2ª" : "1ª"}</span>
+                {order.slice(desde, desde + 9).map((oh, j) => punto(oh, desde + j))}
+              </div>
+            ))}
+          </div>
+        );
+      })()}
 
       <Card style={{ padding: 18 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
-          <div style={{ fontFamily: "'Fraunces'", fontWeight: 900, fontSize: 30, color: C.green }}>Hoyo {h + 1}</div>
+          <div style={{ fontFamily: "'Fraunces'", fontWeight: 900, fontSize: 30, color: C.green }}>
+            Hoyo {nroHoyo(course, h)}
+            {/* El espacio va de verdad, no solo el margen: si no, el texto queda
+                "Hoyo 11ª pasada" y un lector de pantalla dice "hoyo once". */}
+            {course.hoyoReal && <>{" "}<span style={{ fontFamily: "'Spline Sans',sans-serif", fontSize: 13, fontWeight: 700, color: C.gold, marginLeft: 4 }}>{esSegundaPasada(course, h) ? "2ª pasada" : "1ª pasada"}</span></>}
+          </div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             <Chip tone="green">Par {course.pars[h]}</Chip>
             <Chip tone="neutral">SI {course.strokes[h]}</Chip>
@@ -2133,8 +2233,8 @@ function HoleByHole({ course, start, playerList, scores, rulePct, onSet, multiSt
         </div>
 
         <div style={{ display: "flex", justifyContent: "space-between", marginTop: 14 }}>
-          <Btn variant="ghost" disabled={pos === 0} onClick={() => setPos(Math.max(0, pos - 1))}>← Hoyo {pos > 0 ? order[pos - 1] + 1 : ""}</Btn>
-          <Btn disabled={pos === 17} onClick={() => setPos(Math.min(17, pos + 1))}>Hoyo {pos < 17 ? order[pos + 1] + 1 : ""} →</Btn>
+          <Btn variant="ghost" disabled={pos === 0} onClick={() => setPos(Math.max(0, pos - 1))}>← Hoyo {pos > 0 ? nroHoyo(course, order[pos - 1]) : ""}</Btn>
+          <Btn disabled={pos === 17} onClick={() => setPos(Math.min(17, pos + 1))}>Hoyo {pos < 17 ? nroHoyo(course, order[pos + 1]) : ""} →</Btn>
         </div>
       </Card>
     </div>
@@ -2142,13 +2242,14 @@ function HoleByHole({ course, start, playerList, scores, rulePct, onSet, multiSt
 }
 
 /* ---------------- VISTA DE RESULTADOS ---------------- */
-function Results({ results, community }) {
+function Results({ results, community, course = null }) {
   const cur = community.currency;
   const sorted = [...results.rows].sort((a, b) => b.totalMoney - a.totalMoney);
   return (
     <div>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 18 }}>
         <Chip tone="gold">Salida del evento: hoyo {results.eventStart}</Chip>
+        {course && course.recorrido && <Chip tone="gold">⛳ {RECORRIDOS[course.recorrido].corto}</Chip>}
         <Chip tone="neutral">Token = {cur}{community.tokenValue.toFixed(2)}</Chip>
         <Chip tone="green">{results.rows.length} jugadores</Chip>
       </div>
@@ -2209,7 +2310,7 @@ function Results({ results, community }) {
         ))}
       </div>
 
-      <PointsBreakdown breakdown={results.breakdown} />
+      <PointsBreakdown breakdown={results.breakdown} course={course} />
     </div>
   );
 }
@@ -2251,6 +2352,7 @@ function AuditoriaFecha({ round, event, community, course, rondasPrevias }) {
             <Chip tone="green">Hándicap al {a.pct}%</Chip>
             <Chip tone="neutral">Base de la fecha: {a.base}</Chip>
             <Chip tone="neutral">Salida hoyo {a.eventStart}</Chip>
+            {course && course.recorrido && <Chip tone="gold">{RECORRIDOS[course.recorrido].corto}</Chip>}
             {a.multi && <Chip tone="neutral">Más de 1 stroke por hoyo</Chip>}
             {a.regla8.length > 0 && <Chip tone="gold">Regla 8 en {a.regla8.join(", ")}</Chip>}
             <Chip tone="neutral">Token {cur}{(round.results.tokenValue || 0).toFixed(2)}</Chip>
@@ -2278,10 +2380,12 @@ function AuditoriaFecha({ round, event, community, course, rondasPrevias }) {
                 <div style={{ overflowX: "auto", border: `1px solid ${C.line}`, borderRadius: 12 }}>
                   <div style={{ minWidth: 640, display: "grid", gridTemplateColumns: `130px repeat(9, 26px) 34px repeat(9, 26px) 34px 40px` }}>
                     <div style={{ ...cabecera, textAlign: "left", paddingLeft: 9 }}>Hoyo</div>
-                    {Array.from({ length: 9 }, (_, i) => <div key={i} style={cabecera}>{i + 1}</div>)}
-                    <div style={{ ...cabecera, color: C.green }}>Out</div>
-                    {Array.from({ length: 9 }, (_, i) => <div key={i + 9} style={cabecera}>{i + 10}</div>)}
-                    <div style={{ ...cabecera, color: C.green }}>In</div>
+                    {/* Jugando una vuelta dos veces, los hoyos son los reales y las
+                        mitades se llaman por pasada (la 2ª en dorado). */}
+                    {Array.from({ length: 9 }, (_, i) => <div key={i} title={nombreHoyo(course, i)} style={{ ...cabecera, color: esSegundaPasada(course, i) ? C.gold : cabecera.color }}>{nroHoyo(course, i)}</div>)}
+                    <div style={{ ...cabecera, color: C.green }}>{course && course.hoyoReal ? (esSegundaPasada(course, 0) ? "2ª" : "1ª") : "Out"}</div>
+                    {Array.from({ length: 9 }, (_, i) => <div key={i + 9} title={nombreHoyo(course, i + 9)} style={{ ...cabecera, color: esSegundaPasada(course, i + 9) ? C.gold : cabecera.color }}>{nroHoyo(course, i + 9)}</div>)}
+                    <div style={{ ...cabecera, color: C.green }}>{course && course.hoyoReal ? (esSegundaPasada(course, 9) ? "2ª" : "1ª") : "In"}</div>
                     <div style={{ ...cabecera, color: C.green }}>Tot</div>
 
                     <div style={{ ...cabecera, textAlign: "left", paddingLeft: 9, background: C.cream }}>Par</div>
@@ -2346,7 +2450,7 @@ function AuditoriaFecha({ round, event, community, course, rondasPrevias }) {
   );
 }
 
-function PointsBreakdown({ breakdown }) {
+function PointsBreakdown({ breakdown, course = null }) {
   const [open, setOpen] = useState({});
   if (!breakdown || !breakdown.length) return null;
   const events = breakdown.filter((b) => b.scope === "evento");
@@ -2398,13 +2502,14 @@ function PointsBreakdown({ breakdown }) {
                 {b.meta.carryOver && <Chip tone="gold">Carry Over</Chip>}
                 {b.meta.secondVoid && <Chip tone="neutral">2da vuelta anulada</Chip>}
                 {b.meta.matchVoid && <Chip tone="neutral">Match anulado</Chip>}
-                {b.meta.byeActive && <Chip tone="green">Bye en hoyos {b.meta.byeHoles.join(", ")}</Chip>}
+                {b.meta.byeActive && <Chip tone="green">Bye en hoyos {b.meta.byeHoles.map((h) => nombreHoyo(course, h - 1)).join(", ")}</Chip>}
               </div>
               {isOpen && (
                 <div style={{ overflowX: "auto", marginTop: 10, borderTop: `1px solid ${C.line}`, paddingTop: 10 }}>
                   <div style={{ display: "grid", gridTemplateColumns: `120px repeat(18, minmax(22px,1fr))`, fontSize: 11.5, minWidth: 120 + 18 * 22 }}>
                     <div style={{ fontWeight: 700, color: "#7a8780", padding: "3px 6px" }}>Hoyo</div>
-                    {Array.from({ length: 18 }, (_, h) => <div key={h} style={{ textAlign: "center", fontWeight: 700, color: "#7a8780", padding: "3px 0" }}>{h + 1}</div>)}
+                    {Array.from({ length: 18 }, (_, h) => <div key={h} title={nombreHoyo(course, h)} style={{ textAlign: "center", fontWeight: 700, padding: "3px 0",
+                      color: esSegundaPasada(course, h) ? C.gold : "#7a8780" }}>{nroHoyo(course, h)}</div>)}
                     {sorted.map((c) => (
                       <React.Fragment key={c.key}>
                         <div style={{ fontWeight: 600, padding: "3px 6px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{c.label}</div>
@@ -2465,6 +2570,8 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
   const [guestName, setGuestName] = useState("");
   const [teams, setTeams] = useState(initialEvent?.teams || [{ id: 1, start: 1, players: [], pairs: [] }]);
   const [custom, setCustom] = useState(null);             // reglas personalizadas de esta ronda (null = las de la comunidad)
+  const [recorrido, setRecorrido] = useState(initialEvent?.recorrido || "18"); // hoyos habilitados hoy
+  const fija = salidaFija(recorrido);                     // con una sola vuelta, todos salen por ella
 
   const course = courses.find((c) => c.id === courseId) || courses[0];
   const community = communityId === "libre" ? LIBRE_COMMUNITY : (communities.find((c) => c.id === communityId) || communities[0] || LIBRE_COMMUNITY);
@@ -2533,11 +2640,12 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
     const ev = {
       id: "ev" + Date.now(), communityId: community.id, courseId: course.id, date,
       name: nombre, status: "jugando", quick: true, createdBy: me.id,
+      ...(esPorVuelta(recorrido) ? { recorrido } : {}),
       registered: [...cuentas, ...invitados.map((g) => g.id)],
       guests: invitados,
       rules: { ...rules, regla8Map: community.regla8Map || {} },
       groups: teams.map((t, i) => ({
-        id: i + 1, start: t.start,
+        id: i + 1, start: fija ?? t.start,
         playerIds: t.players.map((p) => p.id),
         hcps: Object.fromEntries(t.players.map((p) => [p.id, p.hcp])),
         scorerId: t.scorerId || defaultScorer(t.players),
@@ -2585,6 +2693,12 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
             </div>
           )}
           <Field label="Fecha"><input style={dateStyle} type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+          <Field label="Hoyos habilitados" hint="Si una vuelta está cerrada por mantenimiento, se juega la otra dos veces.">
+            <select style={inputStyle} value={recorrido} onChange={(e) => setRecorrido(e.target.value)}>
+              {Object.entries(RECORRIDOS).map(([k, v]) => <option key={k} value={k}>{v.nombre}</option>)}
+            </select>
+          </Field>
+          {esPorVuelta(recorrido) && <ExplicaRecorrido recorrido={recorrido} cancha={course} />}
           <Field label="Nombre de la ronda (opcional)">
             <input style={inputStyle} value={name} onChange={(e) => setName(e.target.value)} placeholder={communityId === "libre" ? "Ej: Sábado en Los Inkas" : "Ej: Ronda rápida"} />
           </Field>
@@ -2617,7 +2731,7 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
             </div>
           )}
 
-          <div style={{ fontSize: 13, color: "#7a8780", marginTop: 4 }}>Par {course.pars.reduce((a, b) => a + b, 0)} · El hoyo de salida se elige por grupo en el siguiente paso. Con grupos de 3 a 5 se juega Machetero; con 1 o 2 jugadores es una <b>ronda simple</b> (solo tarjeta, sin apuestas).</div>
+          <div style={{ fontSize: 13, color: "#7a8780", marginTop: 4 }}>Par {canchaDeLaFecha(course, recorrido).pars.reduce((a, b) => a + b, 0)} · {fija ? `Todos salen por el hoyo ${fija}.` : "El hoyo de salida se elige por grupo en el siguiente paso."} Con grupos de 3 a 5 se juega Machetero; con 1 o 2 jugadores es una <b>ronda simple</b> (solo tarjeta, sin apuestas).</div>
           <div style={{ display: "flex", justifyContent: "space-between", marginTop: 20 }}>
             <Btn variant="ghost" onClick={onCancel}>Cancelar</Btn>
             <Btn disabled={!course || !community} onClick={() => setStep(2)}>Siguiente →</Btn>
@@ -2645,7 +2759,7 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
                 <div style={{ fontWeight: 700, fontFamily: "'Fraunces'", fontSize: 18, color: C.green }}>Equipo {t.id}</div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <span style={{ fontSize: 12.5, fontWeight: 700, color: C.green }}>SALIDA</span>
-                  {[1, 10].map((h) => (
+                  {fija ? <Chip tone="neutral">Hoyo {fija}</Chip> : [1, 10].map((h) => (
                     <button key={h} onClick={() => setTeam(t.id, { start: h })} style={{ border: "none", cursor: "pointer", borderRadius: 8, padding: "6px 14px", fontWeight: 700,
                       background: t.start === h ? C.green : C.creamDk, color: t.start === h ? C.cream : C.green }}>Hoyo {h}</button>
                   ))}
@@ -2959,6 +3073,53 @@ function Pildoras({ titulo, opciones, valor, onCambiar }) {
   );
 }
 
+/* Cómo se juega una fecha con una vuelta cerrada, con el índice de cada hoyo en
+   las dos pasadas, para que cualquiera vea de dónde salen sus strokes. */
+function ExplicaRecorrido({ recorrido, cancha, plegado = false, abierta, onAlternar }) {
+  // Dentro del evento va plegada: en el celular, abierta empujaba la pantalla
+  // de anotar hacia abajo. Al crear la fecha va abierta, que es cuando se decide.
+  // Dentro del evento el estado viene de afuera (`abierta` + `onAlternar`): el
+  // encabezado del evento se vuelve a armar en cada cambio, y un estado propio
+  // se perdería —se volvería a plegar sola— con cada golpe anotado.
+  const [propia, setPropia] = useState(!plegado);
+  const verla = abierta ?? propia;
+  const alternar = onAlternar || (() => setPropia((v) => !v));
+  const plegable = plegado || !!onAlternar;
+  const link = { border: "none", background: "transparent", color: C.green, fontWeight: 700, cursor: "pointer", padding: 0, fontSize: 12.5, fontFamily: "'Spline Sans',sans-serif" };
+  const c = canchaDeLaFecha(cancha, recorrido);
+  if (!c || !c.hoyoReal) return null;
+  if (!verla) {
+    return (
+      <div style={{ fontSize: 12.5, color: "#3a4a42", margin: "2px 0 8px" }}>
+        Se juega {recorrido === "ida" ? "del 1 al 9" : "del 10 al 18"} dos veces y todos salen por el hoyo {salidaFija(recorrido)}.{" "}
+        <button onClick={alternar} style={link}>¿Cómo se reparten los strokes? ▼</button>
+      </div>
+    );
+  }
+  const primera = Array.from({ length: 18 }, (_, h) => h).filter((h) => !c.segundaPasada[h]);
+  const suSegunda = (h) => c.segundaPasada.findIndex((s, i) => s && c.hoyoReal[i] === c.hoyoReal[h]);
+  const celda = { padding: "2px 0", textAlign: "center", minWidth: 24 };
+  const titulo = { ...celda, textAlign: "left", paddingRight: 8, color: "#7a8780", fontWeight: 700, whiteSpace: "nowrap" };
+  return (
+    <div style={{ fontSize: 12.5, color: "#3a4a42", background: C.cream, border: `1px solid ${C.line}`, borderRadius: 12, padding: "10px 12px", margin: "2px 0 8px", lineHeight: 1.5 }}>
+      Se juegan 18 hoyos pasando <b>dos veces</b> por el {recorrido === "ida" ? "1 al 9" : "10 al 18"}, y todos salen por el
+      hoyo {salidaFija(recorrido)}. Los strokes van primero a los hoyos más difíciles: la primera pasada con el índice de
+      la tarjeta y la segunda con el de al lado, así cada uno recibe exactamente los suyos.
+      <div style={{ overflowX: "auto", marginTop: 8 }}>
+        <table style={{ borderCollapse: "collapse", fontSize: 12 }}>
+          <tbody>
+            <tr><td style={titulo}>Hoyo</td>{primera.map((h) => <td key={h} style={{ ...celda, fontWeight: 800 }}>{c.hoyoReal[h]}</td>)}</tr>
+            <tr><td style={titulo}>Par</td>{primera.map((h) => <td key={h} style={celda}>{c.pars[h]}</td>)}</tr>
+            <tr><td style={titulo}>SI 1ª pasada</td>{primera.map((h) => <td key={h} style={celda}>{c.strokes[h]}</td>)}</tr>
+            <tr><td style={titulo}>SI 2ª pasada</td>{primera.map((h) => <td key={h} style={{ ...celda, color: C.gold, fontWeight: 700 }}>{c.strokes[suSegunda(h)]}</td>)}</tr>
+          </tbody>
+        </table>
+      </div>
+      {plegable && <button onClick={alternar} style={{ ...link, marginTop: 6 }}>Ocultar ▲</button>}
+    </div>
+  );
+}
+
 function PlayerView({ me, rounds, roundsStats, communities, players, courses: coursesProp, onSaveProfile, onChangePassword }) {
   const [openCardId, setOpenCardId] = useState(null);
   const [anioJuego, setAnioJuego] = useState("todas");   // "Mi juego": todas las temporadas, o un año
@@ -3239,7 +3400,8 @@ function PlayerView({ me, rounds, roundsStats, communities, players, courses: co
           {plata.rondas.map((r) => {
             const c = communities.find((x) => x.id === r.communityId);
             const myRow = r.results.rows.find((x) => x.id === me.id);
-            const course = courses.find((x) => x.id === r.courseId);
+            // La tarjeta de ESA fecha: si se jugó una vuelta dos veces, con sus hoyos reales.
+            const course = canchaDe(courses, r);
             const isOpen = openCardId === r.id;
             const fSum = (arr, a, b) => arr.slice(a, b).reduce((s, v) => s + (parseInt(v) || 0), 0);
             return (
@@ -3247,7 +3409,7 @@ function PlayerView({ me, rounds, roundsStats, communities, players, courses: co
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                   <div>
                     <div style={{ fontWeight: 700 }}>{r.eventName || cName(r.communityId)} · {r.date} {r.results.simple && <Chip tone="neutral">Ronda simple</Chip>}</div>
-                    <div style={{ color: "#7a8780", fontSize: 13 }}>{course?.name || ""} · {r.results.rows.length} jugadores</div>
+                    <div style={{ color: "#7a8780", fontSize: 13 }}>{course?.name || ""}{esPorVuelta(r.recorrido) ? ` · ${RECORRIDOS[r.recorrido].corto.toLowerCase()}` : ""} · {r.results.rows.length} jugadores</div>
                   </div>
                   <div style={{ textAlign: "right" }}>
                     {r.results.simple ? (
@@ -3280,7 +3442,8 @@ function PlayerView({ me, rounds, roundsStats, communities, players, courses: co
                         <tbody>
                           <tr>
                             <td style={{ padding: "3px 8px", color: "#7a8780", fontWeight: 700, textAlign: "left", minWidth: 110 }}>Hoyo</td>
-                            {course.pars.map((_, h) => <td key={h} style={{ padding: "3px 0", textAlign: "center", color: "#7a8780", fontWeight: 700, minWidth: 26 }}>{h + 1}</td>)}
+                            {course.pars.map((_, h) => <td key={h} title={nombreHoyo(course, h)} style={{ padding: "3px 0", textAlign: "center", color: "#7a8780", fontWeight: 700, minWidth: 26,
+                              background: esSegundaPasada(course, h) ? "rgba(212,168,67,.16)" : "transparent" }}>{nroHoyo(course, h)}</td>)}
                             <td style={{ padding: "3px 6px", fontWeight: 700, color: "#7a8780", textAlign: "center" }}>F</td>
                             <td style={{ padding: "3px 6px", fontWeight: 700, color: "#7a8780", textAlign: "center" }}>B</td>
                             <td style={{ padding: "3px 8px", fontWeight: 700, color: "#7a8780", textAlign: "center" }}>Tot</td>
@@ -3314,6 +3477,7 @@ function PlayerView({ me, rounds, roundsStats, communities, players, courses: co
                       </table>
                       <div style={{ fontSize: 12, color: "#7a8780", marginTop: 6 }}>
                         Tarjeta completa de la ronda: todos los jugadores{(r.guests || []).length ? ", incluidos los invitados (🎟️)" : ""}. Entre paréntesis, el hándicap con el que jugó cada uno.
+                        {course.recorrido && <> Se jugó {RECORRIDOS[course.recorrido].corto.toLowerCase()}: los hoyos marcados en dorado son la segunda pasada.</>}
                       </div>
                     </div>
                   );
@@ -3485,7 +3649,14 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
   // Para el hándicap de arranque valen todas las tarjetas, también las fechas
   // anteriores a la app: es de donde sale "con cuánto jugó la última vez".
   const tarjetas = roundsStats || rounds;
-  const course = courses.find((c) => c.id === event.courseId) || courses[0];
+  const cancha = courses.find((c) => c.id === event.courseId) || courses[0];
+  // La tarjeta de ESTA fecha. Si hay una vuelta cerrada por mantenimiento, son
+  // 18 casillas pasando dos veces por la abierta (ver canchaDeLaFecha). Todo lo
+  // de abajo —anotar, en vivo, consolidar, auditar— usa esta.
+  const course = canchaDeLaFecha(cancha, event.recorrido);
+  // Con una sola vuelta abierta todos salen por ella: la salida no se elige.
+  const fija = salidaFija(event.recorrido);
+  const salidaDe = (g) => fija ?? g.start;
   const admin = isAdmin(community, me.id);
   /* _rev crece con cada cambio: en la fusión entre celulares gana la versión
      más nueva. El parche puede ser una FUNCIÓN del evento vigente, y esa es la
@@ -3509,6 +3680,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
   const [swapOut, setSwapOut] = useState("");
   const [swapIn, setSwapIn] = useState("");
   const [guestName, setGuestName] = useState("");     // invitado a agregar (no es de la comunidad)
+  const [verIndices, setVerIndices] = useState(false);  // la tablita de índices de una fecha por vuelta
 
   const eventGuests = event.guests || [];
   const guestIdSet = new Set(eventGuests.map((g) => g.id));
@@ -3659,7 +3831,10 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
       g.playerIds.forEach((pid) => {
         const sc = g.scores[pid] || [];
         const faltan = [];
-        for (let h = 0; h < 18; h++) if (sc[h] === "" || sc[h] == null) faltan.push(h + 1);
+        // Jugando una vuelta dos veces, se nombran en el orden en que se juegan
+        // y con su número real: "el 1 (2ª pasada)", no "el 10".
+        const casillas = fija ? playOrder(fija) : Array.from({ length: 18 }, (_, h) => h);
+        casillas.forEach((h) => { if (sc[h] === "" || sc[h] == null) faltan.push(nombreHoyo(course, h)); });
         if (!faltan.length) return;
         out.push({ grupo: g.id, txt: faltan.length === 18
           ? `${resolveName(pid, players)} no tiene ningún hoyo anotado`
@@ -3675,7 +3850,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
     const teams = groups.map((g, i) => {
       const ids = groupOrder(g); // respeta el sorteo de parejas hecho en el tee
       return {
-        id: i + 1, start: g.start,
+        id: i + 1, start: salidaDe(g),
         players: ids.map((pid) => ({ id: pid, name: resolveName(pid, players), hcp: typeof g.hcps[pid] === "number" ? g.hcps[pid] : parseInt(g.hcps[pid]) || 0, gross: g.scores[pid].map((s) => parseInt(s)) })),
         pairs: autoPairsIds(ids), loanPlayerId: choices[g.id] || g.loanPlayerId, dropPlayerId: g.dropPlayerId,
       };
@@ -3685,7 +3860,10 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
        si quien consolidó no jugó, no estaría en los resultados y se quedaría
        sin poder guardar su propia ronda. */
     const evObj = { id: event.id, courseId: event.courseId, communityId: community.id, date: event.date,
-      teams, eventName: event.name, createdBy: event.createdBy || me.id };
+      teams, eventName: event.name, createdBy: event.createdBy || me.id,
+      // Si se jugó una vuelta dos veces, la fecha lo recuerda: todo lo que se
+      // rehace después (auditoría, estadísticas, cara a cara) arma la misma tarjeta.
+      ...(esPorVuelta(event.recorrido) ? { recorrido: event.recorrido } : {}) };
     const rules = { rulePct: community.rulePct, tokenValue: community.tokenValue, bet: community.bet, medal: community.medal, regla8: community.regla8, currency: community.currency, regla8Holes: ((community.regla8Map || {})[event.courseId]) || [], multiStroke: !!community.multiStroke };
     const results = simpleMode
       ? computeSimpleRound(JSON.parse(JSON.stringify(evObj)), course, rules)
@@ -3713,6 +3891,16 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
      demás celulares, en vez de reaparecer con la sincronización. */
   const puedeEliminar = event.status !== "cerrado" && (event.createdBy === me.id || admin);
   const hayScores = groups.some((g) => Object.values(g.scores || {}).some((arr) => (arr || []).some((v) => v !== "" && v != null)));
+  /* Cambiar qué hoyos están habilitados. Los golpes guardados no se mueven:
+     lo que cambia es a qué hoyo corresponde cada casilla (y su par y su índice),
+     así que si ya hay golpes se pide confirmar, como al cambiar la salida. */
+  const cambiarRecorrido = (rec) => {
+    if ((event.recorrido || "18") === rec) return;
+    if (hayScores && !window.confirm(
+      `¿Cambiar a «${RECORRIDOS[rec].nombre}»?\n\nLos golpes ya anotados no se borran, pero cambia a qué hoyo corresponde cada casilla, y con eso los strokes y los resultados. Revisa que coincidan con lo que se jugó.`
+    )) return;
+    updateEvent({ recorrido: rec });
+  };
   const eliminarEvento = () => {
     const aviso = hayScores
       ? `¿Eliminar "${event.name}"?\n\nYa hay scores anotados y se perderán. Esto no se puede deshacer.`
@@ -3727,12 +3915,27 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
       <div>
         <div style={{ fontFamily: "'Fraunces'", fontWeight: 600, fontSize: 24, color: C.green }}>{event.name}</div>
         <div style={{ color: "#7a8780", fontSize: 13.5, marginTop: 4 }}>{course?.name} · {event.date}</div>
-        <div style={{ marginTop: 8 }}><Chip tone={event.status === "cerrado" ? "neutral" : "gold"}>{STATUS[event.status]}</Chip></div>
+        <div style={{ marginTop: 8, display: "flex", gap: 6, flexWrap: "wrap" }}>
+          <Chip tone={event.status === "cerrado" ? "neutral" : "gold"}>{STATUS[event.status]}</Chip>
+          {esPorVuelta(event.recorrido) && <Chip tone="gold">⛳ {RECORRIDOS[event.recorrido].corto}</Chip>}
+        </div>
       </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         {puedeEliminar && <Btn variant="danger" onClick={eliminarEvento}>🗑 Eliminar</Btn>}
         <Btn variant="ghost" onClick={onClose}>{mode === "play" ? "← Volver" : "← Volver a eventos"}</Btn>
       </div>
+      {/* Muchas veces se sabe recién en la cancha que una vuelta está cerrada:
+          el administrador lo puede cambiar mientras la fecha no esté cerrada. */}
+      {admin && event.status !== "cerrado" && (
+        <div style={{ flexBasis: "100%" }}>
+          <Pildoras titulo="Hoyos habilitados" valor={event.recorrido || "18"} onCambiar={cambiarRecorrido}
+            opciones={Object.entries(RECORRIDOS).map(([k, v]) => [k, v.corto])} />
+          {esPorVuelta(event.recorrido) && <ExplicaRecorrido recorrido={event.recorrido} cancha={cancha} plegado abierta={verIndices} onAlternar={() => setVerIndices((v) => !v)} />}
+        </div>
+      )}
+      {!(admin && event.status !== "cerrado") && esPorVuelta(event.recorrido) && (
+        <div style={{ flexBasis: "100%" }}><ExplicaRecorrido recorrido={event.recorrido} cancha={cancha} plegado abierta={verIndices} onAlternar={() => setVerIndices((v) => !v)} /></div>
+      )}
     </div>
   );
 
@@ -3877,7 +4080,10 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
                   <div style={{ fontWeight: 700, fontFamily: "'Fraunces'", fontSize: 17, color: C.green }}>Grupo {g.id}</div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <span style={{ fontSize: 12.5, fontWeight: 700, color: C.green }}>SALIDA</span>
-                    {[1, 10].map((h) => <button key={h} onClick={() => setGroup(g.id, { start: h })} style={{ border: "none", cursor: "pointer", borderRadius: 8, padding: "5px 12px", fontWeight: 700, background: g.start === h ? C.green : C.creamDk, color: g.start === h ? C.cream : C.green }}>Hoyo {h}</button>)}
+                    {/* Con una sola vuelta abierta todos salen por ella: no hay qué elegir. */}
+                    {fija
+                      ? <Chip tone="neutral">Hoyo {fija}</Chip>
+                      : [1, 10].map((h) => <button key={h} onClick={() => setGroup(g.id, { start: h })} style={{ border: "none", cursor: "pointer", borderRadius: 8, padding: "5px 12px", fontWeight: 700, background: g.start === h ? C.green : C.creamDk, color: g.start === h ? C.cream : C.green }}>Hoyo {h}</button>)}
                     {groups.length > 1 && <button onClick={() => removeGroup(g.id)} style={{ border: "none", background: "transparent", color: C.red, cursor: "pointer", fontSize: 13, fontWeight: 700 }}>Eliminar</button>}
                   </div>
                 </div>
@@ -3959,7 +4165,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
                 {canEdit ? "Golpes brutos por hoyo · solo números enteros."
                   : `👀 Vista en vivo (solo lectura) · anota ${resolveName(g.scorerId, players)} y se actualiza sola.`}
               </div>
-              {canEdit && <SalidaEditable start={g.start} compacto onChange={(h) => cambiarSalida(g, h)} />}
+              {canEdit && !fija && <SalidaEditable start={g.start} compacto onChange={(h) => cambiarSalida(g, h)} />}
             </div>
             <div style={{ display: "flex", gap: 4, background: C.creamDk, borderRadius: 10, padding: 3 }}>
               {[["hole", "Hoyo por hoyo"], ["matrix", "Tarjeta completa"]].map(([m, l]) => (
@@ -3975,12 +4181,24 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
               antes de empezar, no descubrirlo al ver las cuentas. */}
           {(() => {
             if (!community.regla8) return null;
-            const hoyos = ((community.regla8Map || {})[event.courseId]) || [];
+            const marcados = ((community.regla8Map || {})[event.courseId]) || [];
+            // Con una vuelta cerrada, solo cuentan los marcados de la vuelta abierta
+            // (y en sus dos pasadas).
+            const hoyos = course && course.hoyoReal ? marcados.filter((h) => course.hoyoReal.includes(Number(h))) : marcados;
+            if (marcados.length && !hoyos.length) {
+              return (
+                <Card style={{ padding: 12, marginBottom: 12 }}>
+                  <div style={{ fontSize: 12.5, lineHeight: 1.5, color: "#5c6b63" }}>
+                    <b style={{ color: C.green }}>Regla 8:</b> hoy no aplica en ningún hoyo. Los marcados ({marcados.join(", ")}) están en la vuelta cerrada.
+                  </div>
+                </Card>
+              );
+            }
             return (
               <Card style={{ padding: 12, marginBottom: 12, border: `1.5px solid ${hoyos.length ? C.line : C.gold}` }}>
                 <div style={{ fontSize: 12.5, lineHeight: 1.5, color: hoyos.length ? "#5c6b63" : "#5c6b63" }}>
                   {hoyos.length ? (
-                    <><b style={{ color: C.green }}>Regla 8 activa</b> en {course?.name}: hoyos <b>{hoyos.join(", ")}</b>. Ahí el stroke solo sirve para llegar al par.</>
+                    <><b style={{ color: C.green }}>Regla 8 activa</b> en {course?.name}: hoyos <b>{hoyos.join(", ")}</b>{course && course.hoyoReal ? " (en sus dos pasadas)" : ""}. Ahí el stroke solo sirve para llegar al par.</>
                   ) : (
                     <><b style={{ color: C.gold }}>⚠️ La Regla 8 NO aplica hoy.</b> Está activada en la comunidad, pero nadie marcó en qué hoyos
                       aplica para <b>{course?.name || "esta cancha"}</b>. Se marcan por cancha, porque los índices de dificultad cambian de una a otra.
@@ -4058,14 +4276,14 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
           </Card>
 
           {entryMode === "hole" ? (
-            <HoleByHole key={g.id} course={course} start={g.start} playerList={playerList} scores={g.scores} rulePct={community.rulePct}
+            <HoleByHole key={g.id} course={course} start={salidaDe(g)} playerList={playerList} scores={g.scores} rulePct={community.rulePct}
               multiStroke={!!community.multiStroke} readOnly={!canEdit} onSet={(pid, h, v) => setGroupScore(g.id, pid, h, v)} />
           ) : (
             <div style={{ overflowX: "auto", border: `1px solid ${C.line}`, borderRadius: 14 }}>
               <div style={{ minWidth: 30 * 19 + 140 }}>
                 <div style={{ display: "grid", gridTemplateColumns: `140px repeat(18, minmax(30px,1fr))` }}>
                   <div style={{ ...cellHead, textAlign: "left", paddingLeft: 10 }}>Hoyo</div>
-                  {course.pars.map((_, i) => <div key={i} style={cellHead}>{i + 1}</div>)}
+                  {course.pars.map((_, i) => <div key={i} style={cabeceraHoyo(course, i)} title={nombreHoyo(course, i)}>{nroHoyo(course, i)}</div>)}
                   <div style={{ ...cellHead, background: "#143b2c", textAlign: "left", paddingLeft: 10 }}>Par</div>
                   {course.pars.map((p, i) => <div key={i} style={{ ...cellHead, background: "#143b2c", color: C.cream }}>{p}</div>)}
                   {g.playerIds.map((pid) => (
@@ -4082,7 +4300,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
             </div>
           )}
 
-          <GroupLiveSummary course={course} playerList={playerList} scores={g.scores} rulePct={community.rulePct} start={g.start} multiStroke={!!community.multiStroke} />
+          <GroupLiveSummary course={course} playerList={playerList} scores={g.scores} rulePct={community.rulePct} start={salidaDe(g)} multiStroke={!!community.multiStroke} />
 
           {/* Al terminar una tarjeta se puede saltar directo a la siguiente que
               me toque anotar, sin volver a la lista de grupos. */}
@@ -4150,7 +4368,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
               <Card key={g.id} style={{ padding: 16 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
                   <div>
-                    <div style={{ fontWeight: 700 }}>Grupo {g.id} · salida hoyo {g.start}</div>
+                    <div style={{ fontWeight: 700 }}>Grupo {g.id} · salida hoyo {salidaDe(g)}</div>
                     <div style={{ color: "#7a8780", fontSize: 13 }}>{g.playerIds.map((id) => resolveName(id, players)).join(", ")}</div>
                     <div style={{ fontSize: 12.5, color: anotadorValido(g) ? "#7a8780" : C.red, marginTop: 3, fontWeight: anotadorValido(g) ? 400 : 700 }}>
                       {anotadorValido(g) ? <>Anotador: {resolveName(g.scorerId, players)}{g.scorerId === me.id ? " (tú)" : ""}</> : "⚠️ Sin anotador con cuenta"}
@@ -4178,7 +4396,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
                 {/* La salida define qué hoyos son Front y cuáles Back: si se
                     puso mal, se corrige aquí sin rehacer los grupos. Lo puede
                     hacer el admin (desde la comunidad) y el anotador del grupo. */}
-                {(admin || g.scorerId === me.id) && <SalidaEditable start={g.start} onChange={(h) => cambiarSalida(g, h)} />}
+                {(admin || g.scorerId === me.id) && !fija && <SalidaEditable start={g.start} onChange={(h) => cambiarSalida(g, h)} />}
                 <TeeDraw g={g} players={players} canDraw={canDraw} onDraw={(final, dm) => setGroup(g.id, { drawnOrder: final, drawnMode: dm })} />
                 {canDraw && (swapFor === g.id ? (
                   <div style={{ marginTop: 10, padding: "10px 12px", background: C.cream, borderRadius: 12, border: `1.5px dashed ${C.redSoft}` }}>
@@ -4325,7 +4543,9 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
         </Card>
       )}
       {admin && roundSaved && !roundSaved.results.simple && (
-        <AuditoriaFecha round={roundSaved} event={event} community={community} course={course}
+        <AuditoriaFecha round={roundSaved} event={event} community={community}
+          // La tarjeta con la que se CONSOLIDÓ (la que quedó guardada en la fecha).
+          course={canchaDeLaFecha(cancha, roundSaved.recorrido)}
           rondasPrevias={tarjetas.filter((r) => r.communityId === community.id)} />
       )}
       {roundSaved && (
@@ -4336,7 +4556,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
           </div>
           {roundSaved.results.simple
             ? <SimpleResults results={roundSaved.results} />
-            : <Results results={roundSaved.results} community={community} />}
+            : <Results results={roundSaved.results} community={community} course={canchaDeLaFecha(cancha, roundSaved.recorrido)} />}
         </>
       )}
     </div>
@@ -4517,7 +4737,9 @@ function MatchHoyoAHoyo({ m, nA, nB }) {
           <thead>
             <tr style={{ color: "#7a8780" }}>
               <th style={{ textAlign: "left", padding: "3px 8px 3px 0", whiteSpace: "nowrap" }}>Hoyo</th>
-              {m.hoyos.map((h) => <th key={h.hoyo} style={{ padding: "3px 2px", minWidth: 26, fontWeight: 700 }}>{h.hoyo}</th>)}
+              {/* Jugando una vuelta dos veces, el hoyo real (la 2ª pasada en dorado). */}
+              {m.hoyos.map((h) => <th key={h.hoyo} title={h.segunda ? `Hoyo ${h.nro} (2ª pasada)` : `Hoyo ${h.nro ?? h.hoyo}`}
+                style={{ padding: "3px 2px", minWidth: 26, fontWeight: 700, color: h.segunda ? C.gold : undefined }}>{h.nro ?? h.hoyo}</th>)}
               <th style={{ padding: "3px 8px" }}>Gana</th>
             </tr>
           </thead>
@@ -5079,11 +5301,18 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
               </select>
             </Field>
             <Field label="Fecha"><input style={dateStyle} type="date" value={evForm.date} onChange={(e) => setEvForm({ ...evForm, date: e.target.value })} /></Field>
+            <Field label="Hoyos habilitados" hint="Si una vuelta está cerrada por mantenimiento, se juega la otra dos veces. Se puede cambiar después, mientras la fecha no esté cerrada.">
+              <select style={inputStyle} value={evForm.recorrido || "18"} onChange={(e) => setEvForm({ ...evForm, recorrido: e.target.value })}>
+                {Object.entries(RECORRIDOS).map(([k, v]) => <option key={k} value={k}>{v.nombre}</option>)}
+              </select>
+            </Field>
+            {esPorVuelta(evForm.recorrido) && <ExplicaRecorrido recorrido={evForm.recorrido} cancha={courses.find((c) => c.id === evForm.courseId)} />}
             <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8 }}>
               <Btn variant="ghost" onClick={() => setCreatingEvent(false)}>Cancelar</Btn>
               <Btn onClick={() => {
                 if (!evForm.name.trim()) return;
-                const ev = { id: "ev" + Date.now(), communityId: community.id, courseId: evForm.courseId, date: evForm.date, name: evForm.name.trim(), status: "inscripcion", createdBy: me.id, registered: [], groups: [], resultsRoundId: null };
+                const ev = { id: "ev" + Date.now(), communityId: community.id, courseId: evForm.courseId, date: evForm.date, name: evForm.name.trim(), status: "inscripcion", createdBy: me.id, registered: [], groups: [], resultsRoundId: null,
+                  ...(esPorVuelta(evForm.recorrido) ? { recorrido: evForm.recorrido } : {}) };
                 setEvents((prev) => [ev, ...prev]); setCreatingEvent(false); setManagingEventId(ev.id);
               }}>Crear evento</Btn>
             </div>
@@ -5103,7 +5332,7 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
                     <Card key={e.id} style={{ padding: 16, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                       <div>
                         <div style={{ fontWeight: 700 }}>{e.name} <Chip tone={tone}>{lbl}</Chip></div>
-                        <div style={{ color: "#7a8780", fontSize: 13, marginTop: 2 }}>{co?.name} · {e.date} · {(e.registered || []).length} inscritos</div>
+                        <div style={{ color: "#7a8780", fontSize: 13, marginTop: 2 }}>{co?.name}{esPorVuelta(e.recorrido) ? ` (${RECORRIDOS[e.recorrido].corto.toLowerCase()})` : ""} · {e.date} · {(e.registered || []).length} inscritos</div>
                       </div>
                       <Btn variant={e.status === "cerrado" ? "ghost" : "primary"} onClick={() => setManagingEventId(e.id)}>{e.status === "inscripcion" ? "Inscribirme / Gestionar" : "Gestionar"}</Btn>
                     </Card>
@@ -5137,7 +5366,7 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
                           courseName={courses.find((x) => x.id === r.courseId)?.name} />
                       </div>
                       <div style={{ marginTop: 14 }}>
-                        {r.results.simple ? <SimpleResults results={r.results} /> : <Results results={r.results} community={community} />}
+                        {r.results.simple ? <SimpleResults results={r.results} /> : <Results results={r.results} community={community} course={canchaDe(courses, r)} />}
                       </div>
                     </div>
                   )}
