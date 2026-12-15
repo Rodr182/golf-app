@@ -58,9 +58,9 @@ const playOrder = (start) => Array.from({ length: 18 }, (_, i) => (start - 1 + i
 
    La app arma la tarjeta de ESA fecha con 18 casillas, como siempre, y todo lo
    demás (cálculo, auditoría, estadísticas, cara a cara) usa esa tarjeta:
-   - La primera pasada ocupa las casillas de sus propios hoyos (1–9 o 10–18),
-     con el par y el stroke index EXACTAMENTE como están en la tarjeta.
-   - La segunda pasada ocupa las otras nueve casillas: los mismos hoyos, el
+   - La primera pasada ocupa las casillas 1–9 (el Front), con el par y el
+     stroke index EXACTAMENTE como están en la tarjeta.
+   - La segunda pasada ocupa las casillas 10–18 (el Back): los mismos hoyos, el
      mismo par, y el stroke index "gemelo", el de al lado (el 1 con el 2, el 3
      con el 4…). En una cancha normal cada vuelta tiene los impares o los pares,
      así que el gemelo es exactamente el número que falta.
@@ -68,8 +68,10 @@ const playOrder = (start) => Array.from({ length: 18 }, (_, i) => (start - 1 + i
    en la tarjeta— y el total da exacto. Repetir el mismo índice en las dos
    pasadas daría strokes de más: quien recibe 5 recibiría 6 (los hoyos de SI 1,
    3 y 5, dos veces).
-   Las apuestas, el bye y el orden de juego no cambian: con la "ida" se sale
-   por el 1 y con la "vuelta" por el 10, igual que un grupo que sale por el 10. */
+   Todos salen por la casilla 1, así que el Front es siempre la primera pasada
+   y el Back la segunda, sea cual sea la vuelta abierta. Las apuestas y el bye
+   se calculan como siempre. Lo que se MUESTRA es el hoyo real (nroHoyo): con
+   la "vuelta", la casilla 1 es el hoyo 10. */
 const RECORRIDOS = {
   "18": { nombre: "Los 18 hoyos", corto: "18 hoyos" },
   ida: { nombre: "Solo del 1 al 9, dos veces", corto: "Del 1 al 9, dos veces" },
@@ -77,12 +79,14 @@ const RECORRIDOS = {
 };
 const esPorVuelta = (recorrido) => recorrido === "ida" || recorrido === "vuelta";
 // Con una sola vuelta abierta, todos salen por ella: no hay salida que elegir.
-const salidaFija = (recorrido) => (recorrido === "ida" ? 1 : recorrido === "vuelta" ? 10 : null);
+// Se sale por la casilla 1 de la tarjeta de la fecha; el hoyo REAL por el que
+// se sale, el que se muestra, es el 1 o el 10.
+const salidaFija = (recorrido) => (esPorVuelta(recorrido) ? 1 : null);
+const hoyoDeSalida = (recorrido) => (recorrido === "vuelta" ? 10 : 1);
 function canchaDeLaFecha(course, recorrido) {
   if (!course || !esPorVuelta(recorrido) || (course.pars || []).length !== 18 || (course.strokes || []).length !== 18) return course;
-  const nueve = (desde) => Array.from({ length: 9 }, (_, i) => desde + i);
-  const abiertos = recorrido === "ida" ? nueve(0) : nueve(9);   // casillas de la primera pasada
-  const otras = recorrido === "ida" ? nueve(9) : nueve(0);      // casillas de la segunda pasada
+  // Los nueve hoyos abiertos, como posiciones en la tarjeta de la cancha (0–8 o 9–17).
+  const abiertos = Array.from({ length: 9 }, (_, i) => (recorrido === "ida" ? 0 : 9) + i);
   const si = course.strokes;
   // ¿La vuelta abierta tiene justo los impares (1,3…17) o justo los pares
   // (2,4…18)? Es lo normal, y ahí el gemelo es el número de al lado.
@@ -96,10 +100,10 @@ function canchaDeLaFecha(course, recorrido) {
   const primera = (h) => (limpia ? si[h] : 2 * rango[h] - 1);
   const gemelo = (h) => (limpia ? (si[h] % 2 ? si[h] + 1 : si[h] - 1) : 2 * rango[h]);
   const pars = new Array(18), strokes = new Array(18), hoyoReal = new Array(18), segundaPasada = new Array(18).fill(false);
+  // Casilla i: el hoyo en la primera pasada. Casilla i + 9: el mismo hoyo en la segunda.
   abiertos.forEach((h, i) => {
-    const o = otras[i];
-    pars[h] = course.pars[h]; strokes[h] = primera(h); hoyoReal[h] = h + 1;
-    pars[o] = course.pars[h]; strokes[o] = gemelo(h); hoyoReal[o] = h + 1; segundaPasada[o] = true;
+    pars[i] = course.pars[h]; strokes[i] = primera(h); hoyoReal[i] = h + 1;
+    pars[i + 9] = course.pars[h]; strokes[i + 9] = gemelo(h); hoyoReal[i + 9] = h + 1; segundaPasada[i + 9] = true;
   });
   return { ...course, pars, strokes, hoyoReal, segundaPasada, recorrido };
 }
@@ -1114,7 +1118,7 @@ function matchHoyoAHoyo(aId, bId, round, course, reglasComunidad) {
   }));
   const aHoyos = hoyos.filter((x) => x.gana === "a").length;
   const bHoyos = hoyos.filter((x) => x.gana === "b").length;
-  return { hoyos, aHoyos, bHoyos, empatados: 18 - aHoyos - bHoyos, start, pct,
+  return { hoyos, aHoyos, bHoyos, empatados: 18 - aHoyos - bHoyos, start, salida: nroHoyo(course, start - 1), pct,
     aHcp: parseInt(pa.hcp) || 0, bHcp: parseInt(pb.hcp) || 0,
     aStrokes: Math.min(phDe(pa), multi ? 999 : 18),
     bStrokes: Math.min(phDe(pb), multi ? 999 : 18) };
@@ -2248,7 +2252,7 @@ function Results({ results, community, course = null }) {
   return (
     <div>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 18 }}>
-        <Chip tone="gold">Salida del evento: hoyo {results.eventStart}</Chip>
+        <Chip tone="gold">Salida del evento: hoyo {nroHoyo(course, (results.eventStart || 1) - 1)}</Chip>
         {course && course.recorrido && <Chip tone="gold">⛳ {RECORRIDOS[course.recorrido].corto}</Chip>}
         <Chip tone="neutral">Token = {cur}{community.tokenValue.toFixed(2)}</Chip>
         <Chip tone="green">{results.rows.length} jugadores</Chip>
@@ -2351,7 +2355,7 @@ function AuditoriaFecha({ round, event, community, course, rondasPrevias }) {
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
             <Chip tone="green">Hándicap al {a.pct}%</Chip>
             <Chip tone="neutral">Base de la fecha: {a.base}</Chip>
-            <Chip tone="neutral">Salida hoyo {a.eventStart}</Chip>
+            <Chip tone="neutral">Salida hoyo {nroHoyo(course, (a.eventStart || 1) - 1)}</Chip>
             {course && course.recorrido && <Chip tone="gold">{RECORRIDOS[course.recorrido].corto}</Chip>}
             {a.multi && <Chip tone="neutral">Más de 1 stroke por hoyo</Chip>}
             {a.regla8.length > 0 && <Chip tone="gold">Regla 8 en {a.regla8.join(", ")}</Chip>}
@@ -2473,7 +2477,7 @@ function PointsBreakdown({ breakdown, course = null }) {
           return (
             <Card key={id} style={{ padding: 14 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                <div style={{ fontWeight: 700, fontSize: 15 }}>{b.name} <span style={{ color: "#9aa69e", fontSize: 12.5, fontWeight: 500 }}>· salida hoyo {b.start}</span></div>
+                <div style={{ fontWeight: 700, fontSize: 15 }}>{b.name} <span style={{ color: "#9aa69e", fontSize: 12.5, fontWeight: 500 }}>· salida hoyo {nroHoyo(course, (b.start || 1) - 1)}</span></div>
                 <button onClick={() => setOpen({ ...open, [id]: !isOpen })} style={{ border: "none", background: "transparent", color: C.green, fontWeight: 700, cursor: "pointer", fontSize: 13 }}>{isOpen ? "Ocultar hoyos ▲" : "Ver hoyo a hoyo ▼"}</button>
               </div>
               <div style={{ overflowX: "auto" }}>
@@ -2731,7 +2735,7 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
             </div>
           )}
 
-          <div style={{ fontSize: 13, color: "#7a8780", marginTop: 4 }}>Par {canchaDeLaFecha(course, recorrido).pars.reduce((a, b) => a + b, 0)} · {fija ? `Todos salen por el hoyo ${fija}.` : "El hoyo de salida se elige por grupo en el siguiente paso."} Con grupos de 3 a 5 se juega Machetero; con 1 o 2 jugadores es una <b>ronda simple</b> (solo tarjeta, sin apuestas).</div>
+          <div style={{ fontSize: 13, color: "#7a8780", marginTop: 4 }}>Par {canchaDeLaFecha(course, recorrido).pars.reduce((a, b) => a + b, 0)} · {fija ? `Todos salen por el hoyo ${hoyoDeSalida(recorrido)}.` : "El hoyo de salida se elige por grupo en el siguiente paso."} Con grupos de 3 a 5 se juega Machetero; con 1 o 2 jugadores es una <b>ronda simple</b> (solo tarjeta, sin apuestas).</div>
           <div style={{ display: "flex", justifyContent: "space-between", marginTop: 20 }}>
             <Btn variant="ghost" onClick={onCancel}>Cancelar</Btn>
             <Btn disabled={!course || !community} onClick={() => setStep(2)}>Siguiente →</Btn>
@@ -2759,7 +2763,7 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
                 <div style={{ fontWeight: 700, fontFamily: "'Fraunces'", fontSize: 18, color: C.green }}>Equipo {t.id}</div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <span style={{ fontSize: 12.5, fontWeight: 700, color: C.green }}>SALIDA</span>
-                  {fija ? <Chip tone="neutral">Hoyo {fija}</Chip> : [1, 10].map((h) => (
+                  {fija ? <Chip tone="neutral">Hoyo {hoyoDeSalida(recorrido)}</Chip> : [1, 10].map((h) => (
                     <button key={h} onClick={() => setTeam(t.id, { start: h })} style={{ border: "none", cursor: "pointer", borderRadius: 8, padding: "6px 14px", fontWeight: 700,
                       background: t.start === h ? C.green : C.creamDk, color: t.start === h ? C.cream : C.green }}>Hoyo {h}</button>
                   ))}
@@ -3091,7 +3095,7 @@ function ExplicaRecorrido({ recorrido, cancha, plegado = false, abierta, onAlter
   if (!verla) {
     return (
       <div style={{ fontSize: 12.5, color: "#3a4a42", margin: "2px 0 8px" }}>
-        Se juega {recorrido === "ida" ? "del 1 al 9" : "del 10 al 18"} dos veces y todos salen por el hoyo {salidaFija(recorrido)}.{" "}
+        Se juega {recorrido === "ida" ? "del 1 al 9" : "del 10 al 18"} dos veces y todos salen por el hoyo {hoyoDeSalida(recorrido)}.{" "}
         <button onClick={alternar} style={link}>¿Cómo se reparten los strokes? ▼</button>
       </div>
     );
@@ -3103,8 +3107,9 @@ function ExplicaRecorrido({ recorrido, cancha, plegado = false, abierta, onAlter
   return (
     <div style={{ fontSize: 12.5, color: "#3a4a42", background: C.cream, border: `1px solid ${C.line}`, borderRadius: 12, padding: "10px 12px", margin: "2px 0 8px", lineHeight: 1.5 }}>
       Se juegan 18 hoyos pasando <b>dos veces</b> por el {recorrido === "ida" ? "1 al 9" : "10 al 18"}, y todos salen por el
-      hoyo {salidaFija(recorrido)}. Los strokes van primero a los hoyos más difíciles: la primera pasada con el índice de
-      la tarjeta y la segunda con el de al lado, así cada uno recibe exactamente los suyos.
+      hoyo {hoyoDeSalida(recorrido)}. Los strokes van primero a los hoyos más difíciles: la primera pasada con el índice de
+      la tarjeta y la segunda con el de al lado, así cada uno recibe exactamente los suyos. El Front es la primera
+      pasada y el Back la segunda.
       <div style={{ overflowX: "auto", marginTop: 8 }}>
         <table style={{ borderCollapse: "collapse", fontSize: 12 }}>
           <tbody>
@@ -4082,7 +4087,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
                     <span style={{ fontSize: 12.5, fontWeight: 700, color: C.green }}>SALIDA</span>
                     {/* Con una sola vuelta abierta todos salen por ella: no hay qué elegir. */}
                     {fija
-                      ? <Chip tone="neutral">Hoyo {fija}</Chip>
+                      ? <Chip tone="neutral">Hoyo {hoyoDeSalida(event.recorrido)}</Chip>
                       : [1, 10].map((h) => <button key={h} onClick={() => setGroup(g.id, { start: h })} style={{ border: "none", cursor: "pointer", borderRadius: 8, padding: "5px 12px", fontWeight: 700, background: g.start === h ? C.green : C.creamDk, color: g.start === h ? C.cream : C.green }}>Hoyo {h}</button>)}
                     {groups.length > 1 && <button onClick={() => removeGroup(g.id)} style={{ border: "none", background: "transparent", color: C.red, cursor: "pointer", fontSize: 13, fontWeight: 700 }}>Eliminar</button>}
                   </div>
@@ -4368,7 +4373,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
               <Card key={g.id} style={{ padding: 16 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
                   <div>
-                    <div style={{ fontWeight: 700 }}>Grupo {g.id} · salida hoyo {salidaDe(g)}</div>
+                    <div style={{ fontWeight: 700 }}>Grupo {g.id} · salida hoyo {nroHoyo(course, salidaDe(g) - 1)}</div>
                     <div style={{ color: "#7a8780", fontSize: 13 }}>{g.playerIds.map((id) => resolveName(id, players)).join(", ")}</div>
                     <div style={{ fontSize: 12.5, color: anotadorValido(g) ? "#7a8780" : C.red, marginTop: 3, fontWeight: anotadorValido(g) ? 400 : 700 }}>
                       {anotadorValido(g) ? <>Anotador: {resolveName(g.scorerId, players)}{g.scorerId === me.id ? " (tú)" : ""}</> : "⚠️ Sin anotador con cuenta"}
@@ -4727,7 +4732,7 @@ function MatchHoyoAHoyo({ m, nA, nB }) {
   return (
     <div style={{ padding: "0 14px 14px" }}>
       <div style={{ fontSize: 12, color: "#7a8780", marginBottom: 6 }}>
-        <b>Neto del match</b> en cada hoyo, con el gross en gris debajo · salida por el hoyo {m.start} ·
+        <b>Neto del match</b> en cada hoyo, con el gross en gris debajo · salida por el hoyo {m.salida ?? m.start} ·
         el punto <span style={{ color: C.gold, fontWeight: 800 }}>•</span> marca el hoyo donde recibe stroke.
         Hándicap del día: {corto(nA)} {m.aHcp} · {corto(nB)} {m.bHcp} — al {m.pct}% la diferencia son{" "}
         <b>{Math.max(m.aStrokes, m.bStrokes)} strokes</b> para {m.aStrokes > m.bStrokes ? corto(nA) : corto(nB)}

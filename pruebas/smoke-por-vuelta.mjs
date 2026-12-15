@@ -1,6 +1,8 @@
 // Una fecha completa con la vuelta del 10 al 18 cerrada: se juega del 1 al 9 dos
 // veces. Se crea el evento, se arma el grupo, se anotan las 18 casillas en el
 // celular del anotador, se consolida y se revisa lo que queda.
+// Al final, lo mismo del 10 al 18: se sale por el 10 y la primera pasada es el
+// Front, igual que del 1 al 9.
 //
 // El caso que importa: Diego recibe 3 strokes. Con el índice "gemelo" los recibe
 // en el 5 (las dos pasadas) y en el 8 (la primera). Si se repitiera el mismo
@@ -220,7 +222,7 @@ await page.waitForTimeout(400);
 }
 await page.screenshot({ path: `${shots}/vuelta-4-perfil.png`, fullPage: true });
 
-console.log("\n=== 6. DEL 10 AL 18 DOS VECES: SE SALE POR EL 10 ===");
+console.log("\n=== 6. DEL 10 AL 18 DOS VECES: SE SALE POR EL 10 Y LA 1ª PASADA ES EL FRONT ===");
 await nav("Comunidades");
 await page.locator('button:has-text("Entrar")').first().click();
 await page.waitForSelector("text=Money List");
@@ -228,6 +230,12 @@ await page.click('button:has-text("Eventos")');
 await page.click('button:has-text("+ Crear evento")');
 await page.fill('input[placeholder*="Fecha 5"]', "Domingo");
 await page.locator('select:has(option[value="vuelta"])').selectOption("vuelta");
+await page.waitForTimeout(200);
+{
+  const t = await texto();
+  T("la explicación dice que todos salen por el hoyo 10", /todos salen por el\s+hoyo 10\b/.test(t));
+  T("y que el Front es la primera pasada y el Back la segunda", /El Front es la primera\s+pasada y el Back la segunda/.test(t));
+}
 await page.click('button:has-text("Crear evento")');
 await page.waitForSelector("text=Inscripción abierta");
 await page.click('button:has-text("Inscribirme")');
@@ -244,10 +252,17 @@ for (const nm of ["Rodrigo Horna", "Diego Guinea", "Inv C", "Inv D"]) {
   await page.locator(`button:text-is("${nm}"), button:text-is("🎟️ ${nm}")`).first().click();
   await page.waitForTimeout(90);
 }
+{
+  const t = await texto();
+  const botonHoyo1 = await page.locator('button:text-is("Hoyo 1")').count();
+  T("al armar el grupo, la salida ya es el hoyo 10, sin elegir", /SALIDA\s+Hoyo 10\b/.test(t) && botonHoyo1 === 0,
+    `${(t.match(/SALIDA\s+[^\n]*/) || [""])[0]} · ${botonHoyo1} botón(es) "Hoyo 1"`);
+}
 await page.locator("select").first().selectOption({ label: "Rodrigo Horna" });
 await page.waitForTimeout(200);
 await page.click('button:has-text("Confirmar grupos →")');
 await page.waitForSelector("text=En juego");
+T("el grupo dice que sale por el hoyo 10", /Grupo 1 · salida hoyo 10\b/.test(await texto()), ((await texto()).match(/Grupo 1 · salida hoyo \d+/) || [""])[0]);
 await nav("Iniciar Ronda");
 await page.locator('button:has-text("Anotar scores →")').first().click();
 await page.waitForTimeout(400);
@@ -268,6 +283,44 @@ await page.waitForSelector("text=Hándicaps de hoy");
   const decima = await enc();
   T("y la pantalla 10 es el 10 otra vez, 2ª pasada, con el gemelo (SI 7)", /Hoyo 10 2ª pasada.*SI 7\b/.test(decima), decima);
 }
+// Se anota la fecha entera, se consolida y se mira cómo quedó.
+{
+  const PARES_V = [4, 4, 4, 3, 5, 4, 5, 3, 4];   // Los Inkas, del 10 al 18
+  await page.locator('button[title="Hoyo 10"]').first().click();   // de vuelta a la primera casilla
+  await page.waitForTimeout(150);
+  for (let h = 0; h < 18; h++) {
+    const par = PARES_V[h % 9];
+    const golpes = [par, par + 1, par, par + 1];
+    for (let j = 0; j < 4; j++) await casillas().nth(j).fill(String(golpes[j]));
+    if (h < 17) { await page.locator('button:has-text("Hoyo")').last().click(); await page.waitForTimeout(110); }
+  }
+  await page.waitForTimeout(400);
+  await page.locator('button:has-text("← Grupos")').first().click();
+  await page.waitForTimeout(350);
+  await page.locator('button:has-text("Consolidar")').first().click();
+  await page.waitForTimeout(800);
+  { const c = page.locator('button:has-text("Confirmar y consolidar")'); if (await c.count()) { await c.first().click(); await page.waitForTimeout(1000); } }
+  const t = await texto();
+  T("se consolida y la plata cuadra en 0", /La plata cuadra en 0/.test(t), (t.match(/La plata (cuadra|NO cuadra)[^\n]*/) || [])[0]);
+  T("los resultados dicen que se salió por el hoyo 10", /Salida del evento: hoyo 10\b/.test(t), (t.match(/Salida del evento: hoyo \d+/) || [""])[0]);
+  T("el Front es la 1ª pasada y el Back la 2ª (no al revés)", /Front \(1ra\)/.test(t) && /Back \(2da\)/.test(t) && !/Front \(2da\)|Back \(1ra\)/.test(t),
+    [...new Set(t.match(/(Front|Back) \(\d\w+\)/g) || [])].join(", "));
+  T("cada concurso dice salida hoyo 10", /salida hoyo 10\b/.test(t) && !/salida hoyo 1\b/.test(t));
+  const guardada = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("gb_rounds_v2:"))
+    .flatMap((k) => JSON.parse(localStorage.getItem(k)) || []).find((r) => r.eventName === "Domingo"));
+  T("la fecha guardada dice del 10 al 18, saliendo por la primera casilla",
+    guardada && guardada.recorrido === "vuelta" && guardada.teams.every((t2) => t2.start === 1) && guardada.results.eventStart === 1,
+    guardada && `${guardada.recorrido} · salida ${guardada.results.eventStart}`);
+}
+await page.locator('button:has-text("Ver el detalle")').first().click().catch(() => {});
+await page.waitForTimeout(400);
+{
+  const t = await texto();
+  T("la auditoría muestra primero la 1ª pasada y después la 2ª",
+    /10\s+11\s+12\s+13\s+14\s+15\s+16\s+17\s+18\s+1ª\s+10\s+11\s+12\s+13\s+14\s+15\s+16\s+17\s+18\s+2ª/.test(t));
+  T("y que se salió por el hoyo 10", /Salida hoyo 10\b/.test(t), (t.match(/Salida hoyo \d+/) || [""])[0]);
+}
+await page.screenshot({ path: `${shots}/vuelta-5-resultados-10al18.png`, fullPage: true });
 
 console.log("\nerrores JS:", errors.length, errors.slice(0, 3));
 console.log(fallos === 0 ? "RESULTADO: todo correcto" : `RESULTADO: ${fallos} fallo(s)`);

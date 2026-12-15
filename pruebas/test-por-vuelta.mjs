@@ -5,9 +5,9 @@
 import { readFileSync } from "node:fs";
 const src = readFileSync(new URL("../frontend/src/App.jsx", import.meta.url), "utf8");
 const motor = src.slice(src.indexOf("const rnd = (x) =>"), src.indexOf("function SimpleResults"));
-const { canchaDeLaFecha, canchaDe, casillasRegla8, salidaFija, nroHoyo, nombreHoyo, esSegundaPasada,
+const { canchaDeLaFecha, canchaDe, casillasRegla8, salidaFija, hoyoDeSalida, nroHoyo, nombreHoyo, esSegundaPasada,
   strokesOnHole, effPh, netScores, computeEvent, computeSimpleRound, playOrder } =
-  new Function(`${motor}; return { canchaDeLaFecha, canchaDe, casillasRegla8, salidaFija, nroHoyo, nombreHoyo, esSegundaPasada,
+  new Function(`${motor}; return { canchaDeLaFecha, canchaDe, casillasRegla8, salidaFija, hoyoDeSalida, nroHoyo, nombreHoyo, esSegundaPasada,
     strokesOnHole, effPh, netScores, computeEvent, computeSimpleRound, playOrder };`)();
 
 let fallos = 0;
@@ -42,20 +42,43 @@ console.log("\n=== 2. SOLO DEL 1 AL 9, DOS VECES (LOS INKAS) ===");
   check("los hoyos que se muestran: 1 al 9, dos veces", igual(c.hoyoReal, [1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 2, 3, 4, 5, 6, 7, 8, 9]));
   check("la segunda pasada está marcada", c.segundaPasada.slice(9).every(Boolean) && !c.segundaPasada.slice(0, 9).some(Boolean));
   check("y se nombra así: «1 (2ª pasada)»", nombreHoyo(c, 9) === "1 (2ª pasada)" && nombreHoyo(c, 0) === "1");
-  check("se sale por el 1", salidaFija("ida") === 1);
+  check("se sale por el 1", salidaFija("ida") === 1 && hoyoDeSalida("ida") === 1);
   check("no toca la tarjeta original", igual(INKAS.strokes, [9, 13, 5, 15, 1, 17, 11, 3, 7, 8, 10, 14, 18, 12, 2, 4, 16, 6]));
 }
 
 console.log("\n=== 3. SOLO DEL 10 AL 18, DOS VECES (LOS INKAS) ===");
 {
   const c = canchaDeLaFecha(INKAS, "vuelta");
-  check("primera pasada en las casillas 10–18, con el índice exacto", igual(c.strokes.slice(9), [8, 10, 14, 18, 12, 2, 4, 16, 6]));
-  check("segunda pasada en las casillas 1–9, con el gemelo", igual(c.strokes.slice(0, 9), [7, 9, 13, 17, 11, 1, 3, 15, 5]), c.strokes.slice(0, 9).join(","));
+  // Igual que del 1 al 9: la primera pasada en las casillas 1–9 (el Front) y
+  // la segunda en las 10–18 (el Back). Antes iba al revés y el Back se jugaba
+  // primero, como un grupo que sale por el 10.
+  check("primera pasada en las casillas 1–9 (el Front), con el índice exacto del 10 al 18", igual(c.strokes.slice(0, 9), [8, 10, 14, 18, 12, 2, 4, 16, 6]), c.strokes.slice(0, 9).join(","));
+  check("segunda pasada en las casillas 10–18 (el Back), con el gemelo", igual(c.strokes.slice(9), [7, 9, 13, 17, 11, 1, 3, 15, 5]), c.strokes.slice(9).join(","));
   check("el par es el de los hoyos 10 al 18, dos veces", igual(c.pars, [...INKAS.pars.slice(9), ...INKAS.pars.slice(9)]));
   check("los 18 índices son distintos", esPermutacion(c.strokes));
   check("los hoyos que se muestran: 10 al 18, dos veces", igual(c.hoyoReal, [10, 11, 12, 13, 14, 15, 16, 17, 18, 10, 11, 12, 13, 14, 15, 16, 17, 18]));
-  check("la segunda pasada son las casillas 1–9", c.segundaPasada.slice(0, 9).every(Boolean) && !c.segundaPasada.slice(9).some(Boolean));
-  check("se sale por el 10, y se juega primero la primera pasada", salidaFija("vuelta") === 10 && playOrder(10)[0] === 9 && c.segundaPasada[playOrder(10)[9]]);
+  check("la segunda pasada son las casillas 10–18", c.segundaPasada.slice(9).every(Boolean) && !c.segundaPasada.slice(0, 9).some(Boolean));
+  check("se sale por la casilla 1, que es el hoyo 10", salidaFija("vuelta") === 1 && hoyoDeSalida("vuelta") === 10 && nroHoyo(c, playOrder(salidaFija("vuelta"))[0]) === 10);
+  check("y se juega primero la primera pasada entera", playOrder(salidaFija("vuelta")).slice(0, 9).every((h) => !c.segundaPasada[h]));
+}
+
+console.log("\n=== 3b. DEL 10 AL 18: QUIEN GANA LA PRIMERA PASADA GANA EL FRONT ===");
+{
+  const c = canchaDeLaFecha(INKAS, "vuelta");
+  const conBirdie = (casilla) => c.pars.map((p, i) => (i === casilla ? p - 1 : p));
+  const ev = { teams: [{ id: 1, start: salidaFija("vuelta"), players: [
+    { id: "ana", name: "Ana", hcp: 0, gross: conBirdie(0) },    // birdie en el 10, primera pasada
+    { id: "luis", name: "Luis", hcp: 0, gross: conBirdie(9) },  // birdie en el 10, segunda pasada
+    { id: "pepe", name: "Pepe", hcp: 0, gross: [...c.pars] },
+  ] }] };
+  const rules = { rulePct: 100, tokenValue: 5, bet: { front: 2, back: 2, match: 3, bye: 1 }, medal: { tokens: 0 }, regla8: false, regla8Holes: [], multiStroke: false };
+  const r = computeEvent(ev, c, rules);
+  const b = r.breakdown.find((x) => x.name.startsWith("Individual interno"));
+  check("los birdies son en el 10 de cada pasada", nombreHoyo(c, 0) === "10" && nombreHoyo(c, 9) === "10 (2ª pasada)");
+  check("se juega primero el Front", b.meta.order[0] === "front", b.meta.order.join(","));
+  check("Ana, birdie en la primera pasada, gana el Front", igual(b.meta.winners.front, ["ana"]), String(b.meta.winners.front));
+  check("Luis, birdie en la segunda pasada, gana el Back", igual(b.meta.winners.back, ["luis"]), String(b.meta.winners.back));
+  check("la plata suma cero", Math.abs(sum(r.rows.map((x) => x.totalMoney))) < 1e-9);
 }
 
 console.log("\n=== 4. LOS STROKES DAN EXACTOS, PARA CUALQUIER DIFERENCIA ===");
@@ -140,7 +163,7 @@ console.log("\n=== 9. UNA FECHA GUARDADA RECUERDA CÓMO SE JUGÓ ===");
   const courses = [INKAS, ASIA];
   check("una fecha normal trae la tarjeta normal", canchaDe(courses, { courseId: "losinkas" }) === INKAS);
   const c = canchaDe(courses, { courseId: "losinkas", recorrido: "vuelta" });
-  check("una fecha por vuelta trae su tarjeta de 18 casillas", c && c.recorrido === "vuelta" && esSegundaPasada(c, 0));
+  check("una fecha por vuelta trae su tarjeta de 18 casillas", c && c.recorrido === "vuelta" && !esSegundaPasada(c, 0) && esSegundaPasada(c, 9));
   check("sin cancha, nada", canchaDe(courses, { courseId: "no-existe", recorrido: "ida" }) === undefined);
 }
 
