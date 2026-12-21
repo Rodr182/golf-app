@@ -95,9 +95,28 @@ console.log("\n=== 4. LO QUE HAY QUE MIRAR ===");
   check("avisa un grupo de menos de 3", a.avisos.some((v) => v.tono === "error" && /de 3 a 5/.test(v.txt)));
 }
 {
-  const js = [jug("ana", 12), jug("luis", 4), jug("pepe", 8)];
-  const a = auditarFecha(fecha(js), cancha);
-  check("un grupo de 3 se explica por la regla 10", a.avisos.some((v) => v.tono === "info" && /regla 10/.test(v.txt)));
+  // 7 = 4+3: el grupo de 3 recibe un prestado (regla 10).
+  const g1 = [jug("ana", 12), jug("luis", 4), jug("pepe", 8), jug("toto", 10)];
+  const g2 = [jug("beto", 6), jug("caro", 9), jug("dani", 15)];
+  const a = auditarFecha(fecha([...g1, ...g2], { grupos: [g1, g2] }), cancha);
+  check("4+3: el grupo de 3 se explica por la regla 10", a.avisos.some((v) => v.tono === "info" && /grupo 2 jugó de 3.*regla 10/.test(v.txt)));
+  check("4+3: no habla de sorteo", !a.avisos.some((v) => /sorteo/.test(v.txt)));
+  // Un solo grupo de 3: no hay Grupos vs. Grupos, así que no se presta a nadie.
+  const solo = auditarFecha(fecha([jug("ana", 12), jug("luis", 4), jug("pepe", 8)]), cancha);
+  check("un solo grupo de 3: no dice que se le prestó a nadie", !solo.avisos.some((v) => /regla 10|Grupos vs\. Grupos/.test(v.txt)));
+}
+{
+  // 10 = 4+3+3: más grupos de 3 que de 4 → cada grupo con 3; en el de 4 salió uno por sorteo.
+  const g1 = [jug("ana", 12), jug("luis", 4), jug("pepe", 8), jug("toto", 10)];
+  const g2 = [jug("beto", 6), jug("caro", 9), jug("dani", 15)];
+  const g3 = [jug("eli", 7), jug("fito", 11), jug("gabo", 13)];
+  const f = fecha([...g1, ...g2, ...g3], { grupos: [g1, g2, g3] });
+  f.teams[0].fueraGvG = ["luis"];
+  const a = auditarFecha(f, cancha);
+  check("4+3+3: dice que cada grupo jugó con 3, sin préstamo", a.avisos.some((v) => v.tono === "info" && /cada grupo jugó con 3 scores, sin préstamo/.test(v.txt)));
+  check("4+3+3: y quién no contó en el grupo de 4", a.avisos.some((v) => /grupo 1 jugó de 4: en Grupos vs\. Grupos no contó luis \(sorteo\)/.test(v.txt)),
+    (a.avisos.find((v) => /grupo 1/.test(v.txt)) || {}).txt);
+  check("4+3+3: no habla de la regla 10", !a.avisos.some((v) => /regla 10/.test(v.txt)));
 }
 {
   // Ana jugó con 12 pero la fecha anterior con 4: es para revisar.

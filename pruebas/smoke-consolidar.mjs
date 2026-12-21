@@ -30,21 +30,23 @@ await page.waitForTimeout(300);
 await page.locator('button:has-text("Entrar")').first().click();
 await page.waitForSelector("text=Money List");
 
-// Una fecha con dos grupos de 3 (para que además aparezca el préstamo).
+// Una fecha de 7 = 4+3, para que además aparezca el préstamo: con tantos
+// grupos de 4 como de 3, al grupo de 3 se le presta uno (regla 10). (Con más
+// grupos de 3 que de 4 ya no se presta: eso lo prueba smoke-organizador.)
 await page.click('button:has-text("Eventos")');
 await page.click('button:has-text("+ Crear evento")');
 await page.fill('input[placeholder*="Fecha 5"]', "Hoy");
 await page.click('button:has-text("Crear evento")');
 await page.waitForSelector("text=Inscripción abierta");
 await page.click('button:has-text("Inscribirme")');
-for (const nm of ["Inv A", "Inv B", "Inv C", "Inv D", "Inv E"]) {
+for (const nm of ["Inv A", "Inv B", "Inv C", "Inv D", "Inv E", "Inv F"]) {
   await page.fill('input[placeholder="Nombre del invitado"]', nm);
   await page.locator('button:has-text("+ Agregar")').first().click();
   await page.waitForTimeout(110);
 }
 await page.click('button:has-text("Cerrar inscripción y armar grupos")');
 await page.waitForSelector("text=Grupo 1");
-for (const nm of ["Rodrigo Horna", "Inv A", "Inv B"]) {
+for (const nm of ["Rodrigo Horna", "Inv A", "Inv B", "Inv F"]) {
   await page.locator(`button:text-is("${nm}"), button:text-is("🎟️ ${nm}")`).first().click();
   await page.waitForTimeout(90);
 }
@@ -97,7 +99,7 @@ await irAGrupos();
 await page.screenshot({ path: `${shots}/consol-1-nada.png`, fullPage: true });
 
 console.log("\n=== 2. CON UN HOYO SUELTO, DICE CUÁL ===");
-await llenar(0, [4, 5, 4]);           // grupo 1 completo
+await llenar(0, [4, 5, 4, 4]);        // grupo 1 (de 4) completo
 await llenar(1, [5, 4, 4], 17);       // grupo 2: le falta el hoyo 18
 {
   const txt = await page.locator("body").innerText();

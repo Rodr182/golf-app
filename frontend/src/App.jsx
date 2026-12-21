@@ -237,6 +237,16 @@ function resolveContest(nets, start, bet) {
   return { perContestant: out, points: pts, segments: { front, back, match }, meta };
 }
 
+/* ¿Grupos vs. Grupos se juega con TRES scores por grupo? Sí cuando hay más
+   grupos de 3 que de 4 (10 = 4+3+3, 13 = 4+3+3+3, 9 = 3+3+3): ahí no alcanza
+   con prestar y en cada grupo de 4 sale uno, por sorteo. Con tantos de 3 como
+   de 4, o más de 4, se presta un jugador a cada grupo de 3 (Regla 10). */
+const gvgConTres = (tamanos) => {
+  const de3 = tamanos.filter((n) => n === 3).length;
+  const de4 = tamanos.filter((n) => n === 4).length;
+  return tamanos.length > 1 && de3 > de4;
+};
+
 /* Calcula un evento completo (varios equipos). Devuelve breakdown por jugador. */
 function computeEvent(event, course, rules) {
   const { teams } = event;
@@ -269,6 +279,7 @@ function computeEvent(event, course, rules) {
       const pts = res.points[c.key];
       return {
         key: c.key, label: c.label, members: c.members || [],
+        ...(c.nota ? { nota: c.nota } : {}),   // Grupos vs. Grupos: con quién jugó el grupo
         points: pts,
         frontPts: res.segments.front[c.key],
         backPts: res.segments.back[c.key],
@@ -344,30 +355,58 @@ function computeEvent(event, course, rules) {
     mkBreakdown("evento", "Individual general", eventStart, gi, allIds.map((id) => ({ key: "" + id, label: playerName[id] })));
   }
 
-  // Teams vs Teams. Para 3 jug se presta un jugador (team.loanPlayerId) y para 5 se elimina uno (team.dropPlayerId).
+  /* Grupos vs. Grupos: cada grupo juega con el mejor neto de cuatro scores.
+     - Grupo de 3: se le presta un jugador de un grupo de cuatro (Regla 10,
+       team.loanPlayerId). Solo presta el score: cobra y paga con su grupo.
+     - Grupo de 5: uno no cuenta (team.dropPlayerId).
+     - Si hay MÁS grupos de 3 que de 4 (10 = 4+3+3), no se presta: cada grupo
+       juega con TRES scores y en cada grupo de 4 sale uno, por sorteo
+       (team.fueraGvG, ver gvgConTres). Con tantos de 3 como de 4 (7 = 4+3,
+       14 = 4+4+3+3) se presta como siempre. Quien sale sigue jugando todo lo
+       demás y cobra o paga este concurso con su grupo, como cualquiera. */
   if (teams.length > 1) {
+    const conTres = gvgConTres(teams.map((t) => t.players.length));
+    const nombres = (ids) => ids.map((id) => playerName[id]).join(", ");
     const tvtNets = teams.map((t) => {
       let parts = t.players.map((p) => p.id);
-      if (parts.length === 3) {
+      let nota = "";
+      const fuera = [];
+      if (conTres) {
+        const sobran = parts.length - 3;
+        if (sobran > 0) {
+          // Los sorteados primero; si faltara alguno (una fecha sin sorteo
+          // guardado), el elegido para un grupo de 5 y después los últimos del grupo.
+          (t.fueraGvG || []).forEach((id) => { if (parts.includes(id) && !fuera.includes(id) && fuera.length < sobran) fuera.push(id); });
+          const porSorteo = fuera.length === sobran;
+          [t.dropPlayerId, ...[...parts].reverse()].forEach((id) => { if (id && parts.includes(id) && !fuera.includes(id) && fuera.length < sobran) fuera.push(id); });
+          parts = parts.filter((id) => !fuera.includes(id));
+          nota = `sin ${nombres(fuera)}${porSorteo ? " (sorteo)" : ""}`;
+        }
+      } else if (parts.length === 3) {
         // Regla 10: el prestado se sortea de un grupo de CUATRO. Si no hay
         // ninguno, se toma de cualquier otro grupo para no dejar el concurso sin resolver.
         const deCuatro = teams.filter((x) => x.id !== t.id && x.players.length === 4).flatMap((x) => x.players.map((p) => p.id));
         const others = deCuatro.length ? deCuatro : allIds.filter((id) => !parts.includes(id));
         const loan = (t.loanPlayerId && others.includes(t.loanPlayerId)) ? t.loanPlayerId : others[0];
-        if (loan) parts = [...parts, loan];
+        if (loan) { parts = [...parts, loan]; nota = `con ${playerName[loan]} (prestado)`; }
       } else if (parts.length === 5) {
         const drop = (t.dropPlayerId && parts.includes(t.dropPlayerId)) ? t.dropPlayerId : parts[parts.length - 1];
+        fuera.push(drop);
         parts = parts.filter((id) => id !== drop);
+        nota = `sin ${playerName[drop]}`;
       }
       const n = si.map((_, h) => Math.min(...parts.map((pid) => gnet[pid][h])));
-      return { key: "T" + t.id, net: n, weight: t.players.length, members: t.players.map((p) => p.id), _parts: parts };
+      return { key: "T" + t.id, net: n, weight: t.players.length, members: t.players.map((p) => p.id), _parts: parts, nota, fuera };
     });
     const tvt = resolveContest(tvtNets, eventStart, bet);
-    teams.forEach((t) => t.players.forEach((p) => {
+    tvt.meta.conTres = conTres;
+    teams.forEach((t, i) => t.players.forEach((p) => {
       money[p.id].group += tvt.perContestant["T" + t.id].total;
-      detail[p.id].contests.push({ name: "Grupos vs. Grupos", scope: "evento", ...tvt.perContestant["T" + t.id], meta: tvt.meta });
+      const noConto = tvtNets[i].fuera.includes(p.id);
+      detail[p.id].contests.push({ name: "Grupos vs. Grupos", scope: "evento", ...tvt.perContestant["T" + t.id], meta: tvt.meta,
+        ...(noConto ? { nota: tvtNets[i].nota.endsWith("(sorteo)") ? "su score no contó (sorteo)" : "su score no contó" } : {}) });
     }));
-    mkBreakdown("evento", "Grupos vs. Grupos", eventStart, tvt, tvtNets.map((tn) => ({ key: tn.key, label: "Grupo " + tn.key.slice(1), members: tn.members })));
+    mkBreakdown("evento", "Grupos vs. Grupos", eventStart, tvt, tvtNets.map((tn) => ({ key: tn.key, label: "Grupo " + tn.key.slice(1), members: tn.members, nota: tn.nota })));
   }
 
   // Medal: gana el menor score neto TOTAL (gross total − hcp ajustado al % del Medal). Configurable por comunidad.
@@ -885,10 +924,24 @@ function auditarFecha(round, course, rondasPrevias = []) {
     if (raros.length) avisos.push({ tono: "revisar", txt: `${t.name}: golpes poco creíbles en el hoyo ${raros.map((x) => nombreHoyo(course, x.i)).join(", ")} (${raros.map((x) => x.g).join(", ")}).` });
     if (!t.enResultados) avisos.push({ tono: "error", txt: `${t.name} está en la tarjeta pero no en los resultados.` });
   });
-  (round.teams || []).forEach((t) => {
+  /* Grupos vs. Grupos (solo con más de un grupo). Con más grupos de 3 que de 4,
+     cada grupo jugó con 3 scores y en los de 4 (o 5) salió uno (o dos) por
+     sorteo; si no, a cada grupo de 3 se le prestó uno de un grupo de cuatro. */
+  const equipos = round.teams || [];
+  const tamanos = equipos.map((t) => (t.players || []).length);
+  const conTres = tamanos.length > 1 && gvgConTres(tamanos);
+  if (conTres) avisos.push({ tono: "info", txt: `Hubo más grupos de 3 que de 4: en Grupos vs. Grupos cada grupo jugó con 3 scores, sin préstamo.` });
+  equipos.forEach((t) => {
     const n = (t.players || []).length;
     if (n < 3 || n > 5) avisos.push({ tono: "error", txt: `El grupo ${t.id} quedó con ${n} jugador${n === 1 ? "" : "es"}: el Machetero se juega de 3 a 5.` });
-    else if (n === 3) avisos.push({ tono: "info", txt: `El grupo ${t.id} jugó de 3: se le prestó un jugador de un grupo de cuatro (regla 10).` });
+    else if (tamanos.length < 2) return;
+    else if (conTres && n > 3) {
+      const fuera = (t.fueraGvG || []).map((id) => (t.players.find((p) => p.id === id) || {}).name).filter(Boolean);
+      avisos.push({ tono: "info", txt: fuera.length
+        ? `El grupo ${t.id} jugó de ${n}: en Grupos vs. Grupos no contó ${fuera.join(" ni ")} (sorteo).`
+        : `El grupo ${t.id} jugó de ${n}: en Grupos vs. Grupos ${n - 3 > 1 ? "no contaron los dos últimos" : "no contó el último"} (no había sorteo guardado).` });
+    }
+    else if (!conTres && n === 3) avisos.push({ tono: "info", txt: `El grupo ${t.id} jugó de 3: se le prestó un jugador de un grupo de cuatro (regla 10).` });
   });
   // Un hándicap que se movió mucho de una fecha a la otra suele ser un tipeo.
   tarjetas.forEach((t) => {
@@ -998,25 +1051,47 @@ function playerMedalHistory(meId, rounds) {
    Se compara por SCORE, no por plata. Gana la fecha el neto más bajo —el mismo
    neto del Medal si esa fecha lo jugó, y si no, gross menos el hándicap del
    día—, porque es lo que pone a dos hándicaps distintos en la misma vara. */
-/* Armado sugerido de grupos a partir de cuántos se inscribieron.
-   Los grupos válidos son de 3, 4 o 5: nunca de 1 ni de 2.
-   - `prefer4` (regla de la comunidad): se juega en grupos de CUATRO. Solo se
-     admite un grupo de 3 cuando sobran exactamente 3; si sobran 1 o 2, esos
-     entran en lista de espera. Con 13 inscritos -> 3 grupos de 4 y 1 esperando.
-   - sin `prefer4`: juegan todos, completando con grupos de 3 o de 5.
-     Con 13 -> 4, 4 y 5; con 14 -> 4, 4, 3 y 3. */
-function armadoSugerido(n, prefer4 = true) {
+/* Armado de grupos a partir de cuántos se inscribieron. Los grupos válidos son
+   de 3, 4 o 5: nunca de 1 ni de 2. Cada comunidad elige su regla (⚙️ Reglas):
+   - "4y3" (la de siempre, por defecto): juegan todos. Se sale de a 4 y, si no
+     se llena, de a 3; de 5 solo si son justo 5. Con 10 -> 4, 3 y 3; con 13 ->
+     4, 3, 3 y 3; con 9 -> 3, 3 y 3.
+   - "4y3o5": juegan todos, completando con grupos de 3 o de 5. Con 13 -> 4, 4
+     y 5; con 14 -> 4, 4, 3 y 3.
+   - "solo4": solo grupos de 4 (y uno de 3 si sobran justo tres); si sobran 1 o
+     2, esos esperan. Con 13 -> 3 grupos de 4 y 1 esperando. */
+function armadoSugerido(n, modo = "4y3") {
   if (n < 3) return { grupos: [], espera: n, motivo: "Se necesitan al menos 3 jugadores." };
   const k = Math.floor(n / 4), r = n % 4;
-  if (prefer4) {
-    if (r === 0) return { grupos: new Array(k).fill(4), espera: 0 };
-    if (r === 3) return { grupos: [...new Array(k).fill(4), 3], espera: 0 };
-    return { grupos: new Array(k).fill(4), espera: r };
-  }
-  if (r === 0) return { grupos: new Array(k).fill(4), espera: 0 };
-  if (r === 3) return { grupos: [...new Array(k).fill(4), 3], espera: 0 };
-  if (r === 1) return { grupos: [...new Array(k - 1).fill(4), 5], espera: 0 };
-  return { grupos: [...new Array(k - 1).fill(4), 3, 3], espera: 0 };   // r === 2
+  const cuatros = (m) => new Array(Math.max(0, m)).fill(4);
+  if (r === 0) return { grupos: cuatros(k), espera: 0 };
+  if (r === 3) return { grupos: [...cuatros(k), 3], espera: 0 };
+  if (modo === "solo4") return { grupos: cuatros(k), espera: r };
+  if (r === 2) return { grupos: [...cuatros(k - 1), 3, 3], espera: 0 };
+  // Sobra uno: un grupo de 5, o tres de 3 (con 5 justos, uno de 5 igual).
+  if (modo === "4y3o5" || n === 5) return { grupos: [...cuatros(k - 1), 5], espera: 0 };
+  return { grupos: [...cuatros(k - 2), 3, 3, 3], espera: 0 };
+}
+// La regla de armado de una comunidad. Las que solo tienen la casilla vieja
+// "Priorizar grupos de 4": marcada (o nunca tocada) es la regla de siempre;
+// desmarcada, completar con 3 o con 5.
+const modoArmado = (c) => (c && ["4y3", "4y3o5", "solo4"].includes(c.armado) ? c.armado : c && c.prefer4 === false ? "4y3o5" : "4y3");
+const MODOS_ARMADO = {
+  "4y3": "De 4, y si no se llena, de 3 (de 5 solo si son justo 5)",
+  "4y3o5": "De 4, completando con grupos de 3 o de 5",
+  "solo4": "Solo de 4: si sobran uno o dos, esperan",
+};
+
+/* Grupos al azar: baraja a los inscritos y los reparte con la regla de la
+   comunidad. Si la regla deja a alguien esperando, esperan los ÚLTIMOS en
+   inscribirse (como en el armado a mano). Devuelve listas de ids. */
+function armarGruposAlAzar(inscritos, modo, barajar = shuffleIds) {
+  const { grupos: tamanos, espera } = armadoSugerido(inscritos.length, modo);
+  const juegan = espera ? inscritos.slice(0, inscritos.length - espera) : inscritos.slice();
+  const mezcla = barajar(juegan);
+  let i = 0;
+  const grupos = tamanos.map((t) => { const g = mezcla.slice(i, i + t); i += t; return g; });
+  return { grupos, espera: espera ? inscritos.slice(inscritos.length - espera) : [] };
 }
 /* Texto corto del armado: "3 grupos de 4 · 1 grupo de 3" */
 const textoArmado = (grupos) => {
@@ -1228,8 +1303,13 @@ function mergeEventPair(pref, other) {
       const mio = (g.hcpsAt || {})[pid], suyo = (og.hcpsAt || {})[pid];
       if (suyo != null && (mio == null || suyo > mio)) hcps[pid] = og.hcps[pid];
     });
+    /* El sorteo de quién no cuenta en Grupos vs. Grupos tampoco se pierde
+       porque el otro celular guardó después sin él (un anotador corrigiendo un
+       hoyo mientras se sorteaba): se trae con su hora y quién lo hizo. */
+    const sorteoGvG = (g.fueraGvG && g.fueraGvG.length) || !(og.fueraGvG && og.fueraGvG.length) ? {}
+      : { fueraGvG: og.fueraGvG, fueraGvGEl: og.fueraGvGEl, fueraGvGPor: og.fueraGvGPor };
     return { ...g, scores, hcps, ...(Object.keys(hcpsAt).length ? { hcpsAt } : {}),
-      drawnOrder: g.drawnOrder || og.drawnOrder || null, drawnMode: g.drawnMode || og.drawnMode || null };
+      drawnOrder: g.drawnOrder || og.drawnOrder || null, drawnMode: g.drawnMode || og.drawnMode || null, ...sorteoGvG };
   });
   /* Un grupo que existe solo en el OTRO celular se perdía: la lista de grupos
      salía entera del que tenía el _rev más alto. Si ese grupo ya tiene golpes
@@ -1646,8 +1726,10 @@ function Btn({ children, onClick, variant = "primary", disabled, style }) {
     onMouseLeave={(e)=>(e.currentTarget.style.transform="scale(1)")}>{children}</button>;
 }
 
-function Card({ children, style }) {
-  return <div style={{ background: C.paper, borderRadius: 18, border: `1px solid ${C.line}`, boxShadow: "0 2px 0 rgba(0,0,0,.02)", ...style }}>{children}</div>;
+// Los atributos data-* pasan al <div>: las pruebas encuentran la tarjeta por ahí.
+function Card({ children, style, ...datos }) {
+  const data = Object.fromEntries(Object.entries(datos).filter(([k]) => k.startsWith("data-")));
+  return <div {...data} style={{ background: C.paper, borderRadius: 18, border: `1px solid ${C.line}`, boxShadow: "0 2px 0 rgba(0,0,0,.02)", ...style }}>{children}</div>;
 }
 
 function Field({ label, children, hint }) {
@@ -2419,6 +2501,7 @@ function Results({ results, community, course = null }) {
                       c.meta.matchVoid && ["neutral", "Match anulado"],
                       c.medal && ["green", `Neto ${c.meta.netTotal}`],
                       c.meta.medalVoid && ["neutral", "Medal anulado"],
+                      c.nota && ["neutral", c.nota],
                     ].filter(Boolean);
                     const colorMarca = { gold: "#9a7a1c", green: C.green, neutral: "#7a8780" };
                     return (
@@ -2625,7 +2708,10 @@ function PointsBreakdown({ breakdown, course = null }) {
                   <tbody>
                     {sorted.map((c) => (
                       <tr key={c.key} style={{ borderTop: `1px solid ${C.line}`, textAlign: "right", background: winners.has(c.key) ? "rgba(212,168,67,.12)" : "transparent" }}>
-                        <td style={{ textAlign: "left", padding: "6px 8px", fontWeight: 600 }}>{c.label} {winners.has(c.key) && <span style={{ color: C.gold }}>★</span>}</td>
+                        <td style={{ textAlign: "left", padding: "6px 8px", fontWeight: 600 }}>
+                          {c.label} {winners.has(c.key) && <span style={{ color: C.gold }}>★</span>}
+                          {c.nota && <div style={{ fontSize: 11.5, fontWeight: 500, color: "#7a8780" }}>{c.nota}</div>}
+                        </td>
                         <td style={{ padding: "6px 8px" }}>{c.frontPts}</td>
                         <td style={{ padding: "6px 8px" }}>{c.backPts}</td>
                         <td style={{ padding: "6px 8px", fontWeight: 700 }}>{c.matchPts}</td>
@@ -2636,6 +2722,7 @@ function PointsBreakdown({ breakdown, course = null }) {
                 </table>
               </div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+                {b.meta.conTres && <Chip tone="neutral">Cada grupo con 3 scores</Chip>}
                 {b.meta.carryOver && <Chip tone="gold">Carry Over</Chip>}
                 {b.meta.secondVoid && <Chip tone="neutral">2da vuelta anulada</Chip>}
                 {b.meta.matchVoid && <Chip tone="neutral">Match anulado</Chip>}
@@ -2944,7 +3031,7 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
                       );
                     })()}
                   </div>
-                  {t.players.length === 3 && (
+                  {t.players.length === 3 && teams.length > 1 && !gvgConTres(teams.map((x) => x.players.length)) && (
                     <div style={{ marginTop: 10, padding: 10, background: C.cream, borderRadius: 10 }}>
                       <div style={{ fontSize: 12.5, color: "#7a8780", marginBottom: 6 }}>3 jugadores → sin parejas. Para <b>Grupos vs. Grupos</b> se presta un jugador de otro grupo:</div>
                       <select style={{ ...inputStyle, padding: "8px 10px" }} value={t.loanPlayerId || ""} onChange={(e) => setTeam(t.id, { loanPlayerId: e.target.value || null })}>
@@ -2954,6 +3041,15 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
                           return <option key={pid} value={pid}>{pl?.name || pid}</option>;
                         })}
                       </select>
+                    </div>
+                  )}
+                  {/* Con más grupos de 3 que de 4, en Grupos vs. Grupos cada grupo
+                      juega con 3 scores: no se presta, y en los de 4 sale uno por sorteo. */}
+                  {t.players.length >= 3 && teams.length > 1 && gvgConTres(teams.map((x) => x.players.length)) && (
+                    <div style={{ marginTop: 10, padding: 10, background: C.cream, borderRadius: 10, fontSize: 12.5, color: "#7a8780" }}>
+                      {t.players.length === 3
+                        ? <>3 jugadores → sin parejas. Hay más grupos de 3 que de 4: en <b>Grupos vs. Grupos</b> cada grupo juega con 3 scores, así que aquí no se presta a nadie.</>
+                        : <>Hay más grupos de 3 que de 4: en <b>Grupos vs. Grupos</b> cada grupo juega con 3 scores. Aquí <b>sale{t.players.length - 3 > 1 ? `n ${t.players.length - 3}` : " uno"} por sorteo</b>, al terminar la ronda.</>}
                     </div>
                   )}
                   {t.players.length === 4 && (
@@ -2966,14 +3062,16 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
                   {t.players.length === 5 && (
                     <div style={{ marginTop: 10, padding: 10, background: C.cream, borderRadius: 10 }}>
                       <div style={{ fontSize: 12.5, color: "#7a8780", marginBottom: 6 }}>
-                        Pareja fija: <b>{t.players[0].name} & {t.players[1].name}</b>. Parejas rotativas (3 matches): los otros 3 forman <b>{t.players[2].name}&{t.players[3].name}</b>, <b>{t.players[2].name}&{t.players[4].name}</b> y <b>{t.players[3].name}&{t.players[4].name}</b>, cada una vs la pareja fija. Para <b>Grupos vs. Grupos</b> se elimina un jugador:
+                        Pareja fija: <b>{t.players[0].name} & {t.players[1].name}</b>. Parejas rotativas (3 matches): los otros 3 forman <b>{t.players[2].name}&{t.players[3].name}</b>, <b>{t.players[2].name}&{t.players[4].name}</b> y <b>{t.players[3].name}&{t.players[4].name}</b>, cada una vs la pareja fija.{!gvgConTres(teams.map((x) => x.players.length)) && teams.length > 1 && <> Para <b>Grupos vs. Grupos</b> se elimina un jugador:</>}
                       </div>
                       <button onClick={() => { const sh = shuffleIds(t.players); setTeam(t.id, { players: sh, pairs: autoPairs(sh) }); }}
                         style={{ border: `1.5px solid ${C.gold}`, background: "rgba(212,168,67,.10)", color: C.green, cursor: "pointer", borderRadius: 9, padding: "5px 12px", fontWeight: 700, fontSize: 12.5, fontFamily: "'Spline Sans',sans-serif", marginBottom: 8 }}>🎲 Sortear pareja fija</button>
-                      <select style={{ ...inputStyle, padding: "8px 10px" }} value={t.dropPlayerId || ""} onChange={(e) => setTeam(t.id, { dropPlayerId: e.target.value || null })}>
-                        <option value="">Automático (el último)</option>
-                        {t.players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                      </select>
+                      {!gvgConTres(teams.map((x) => x.players.length)) && teams.length > 1 && (
+                        <select style={{ ...inputStyle, padding: "8px 10px" }} value={t.dropPlayerId || ""} onChange={(e) => setTeam(t.id, { dropPlayerId: e.target.value || null })}>
+                          <option value="">Automático (el último)</option>
+                          {t.players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                        </select>
+                      )}
                     </div>
                   )}
                 </div>
@@ -3801,6 +3899,12 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
   const fija = salidaFija(event.recorrido);
   const salidaDe = (g) => fija ?? g.start;
   const admin = isAdmin(community, me.id);
+  /* Organiza la fecha quien la creó (un miembro, si la comunidad lo permite)
+     y cualquier administrador: inscribe, cierra la inscripción, arma los
+     grupos, elige anotadores, sortea y consolida. Reabrir una fecha ya
+     cerrada y la auditoría siguen siendo solo del administrador. */
+  const organiza = admin || (!!event.createdBy && event.createdBy === me.id);
+  const nombreOrganizador = event.createdBy ? resolveName(event.createdBy, players) : "";
   /* _rev crece con cada cambio: en la fusión entre celulares gana la versión
      más nueva. El parche puede ser una FUNCIÓN del evento vigente, y esa es la
      forma correcta cuando lo nuevo se calcula a partir de lo anterior: si dos
@@ -3835,9 +3939,9 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
   const tieneCuenta = (pid) => players.some((p) => p.id === pid && (p.cuenta || p.email));
   const anotadoresPosibles = (g) => {
     const delGrupo = (g.playerIds || []).filter(tieneCuenta).map((id) => ({ id, name: resolveName(id, players) }));
-    // El administrador siempre puede tomarlo: si el anotador designado no
-    // llegó, alguien tiene que poder anotar o la ronda queda trabada.
-    if (admin && !delGrupo.some((o) => o.id === me.id)) delGrupo.push({ id: me.id, name: resolveName(me.id, players) + " (admin)" });
+    // Quien organiza (o un administrador) siempre puede tomarlo: si el anotador
+    // designado no llegó, alguien tiene que poder anotar o la ronda queda trabada.
+    if (organiza && !delGrupo.some((o) => o.id === me.id)) delGrupo.push({ id: me.id, name: resolveName(me.id, players) + (admin ? " (admin)" : " (organizas)") });
     return delGrupo.length ? delGrupo : [{ id: me.id, name: resolveName(me.id, players) + " (tú)" }];
   };
   const anotadorValido = (g) => !!g.scorerId && (tieneCuenta(g.scorerId) || g.scorerId === me.id);
@@ -3849,7 +3953,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
      fecha desde Comunidad → Eventos → Gestionar, veía la tarjeta pero no podía
      escribir, sin ninguna explicación. El permiso lo da esta función, no la
      puerta por la que se entró. */
-  const puedeAnotar = (g) => g.scorerId === me.id || (admin && !anotadorValido(g));
+  const puedeAnotar = (g) => g.scorerId === me.id || (organiza && !anotadorValido(g));
   // Agrega un invitado: entra al evento (inscrito) pero se marca como invitado
   // para NO contar en la money list acumulada (solo en las cuentas del día).
   const addGuest = () => {
@@ -3899,7 +4003,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
         playerIds: g.playerIds.filter((x) => x !== pid),
         hcps, scores,
         scorerId: g.scorerId === pid ? null : g.scorerId,
-        drawnOrder: null, drawnMode: null, // el sorteo de parejas queda sin efecto
+        drawnOrder: null, drawnMode: null, fueraGvG: null, // el sorteo de parejas (y el de Grupos vs. Grupos) queda sin efecto
       };
     });
     updateEvent({
@@ -3917,6 +4021,24 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
     groups: (ev.groups || []).map((g) => (g.id === gid ? { ...g, ...(typeof patch === "function" ? patch(g) : patch) } : g)),
   }));
   const removeGroup = (gid) => updateEvent({ groups: groups.filter((g) => g.id !== gid) });
+  /* Grupos al azar, con la regla de armado de la comunidad (armarGruposAlAzar).
+     Cada grupo sale con los hándicaps de arranque y un anotador con cuenta:
+     quien organiza, si le tocó en ese grupo; si no, el primero con cuenta que
+     salió en el sorteo. Todo se puede cambiar a mano antes de confirmar. */
+  const armarAlAzar = () => {
+    if (hayScores) return;   // con golpes anotados no se rearma: se perderían
+    const conGente = groups.some((g) => g.playerIds.length > 0);
+    if (conGente && !window.confirm("¿Armar los grupos al azar?\n\nSe reemplaza el armado actual: jugadores, anotadores y salidas.")) return;
+    const { grupos: listas } = armarGruposAlAzar(registered, modoArmado(community));
+    const ahora = Date.now();
+    const nuevos = listas.map((ids, i) => {
+      const hcps = {}, hcpsAt = {};
+      ids.forEach((pid) => { hcps[pid] = hcpInicial(pid, players, tarjetas).hcp; hcpsAt[pid] = ahora; });
+      const scorerId = ids.includes(me.id) ? me.id : (ids.find(tieneCuenta) || me.id);
+      return { id: i + 1, start: 1, playerIds: ids, hcps, hcpsAt, scorerId, loanPlayerId: null, dropPlayerId: null, fueraGvG: null, drawnOrder: null, drawnMode: null, scores: {} };
+    });
+    updateEvent({ status: "grupos", groups: nuevos, armadoAlAzar: { por: me.id, el: new Date().toISOString() } });
+  };
   // Un grupo admite hasta 5 y nadie puede estar en dos grupos a la vez.
   const cabeEnGrupo = (gid, pid) => {
     const g = groups.find((x) => x.id === gid);
@@ -3938,7 +4060,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
       } else { delete hcps[pid]; delete hcpsAt[pid]; }
       const scorerId = g.scorerId === pid && has ? null : g.scorerId;
       // si cambia la conformación del grupo, el sorteo de parejas anterior queda sin efecto
-      return { playerIds, hcps, hcpsAt, scorerId, drawnOrder: null, drawnMode: null };
+      return { playerIds, hcps, hcpsAt, scorerId, drawnOrder: null, drawnMode: null, fueraGvG: null };
     });
   };
   // Con la hora: si dos celulares tocan el mismo hándicap, gana el último.
@@ -3987,6 +4109,25 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
     return out;
   };
 
+  /* Grupos vs. Grupos según cuántos grupos de 3 y de 4 hay (gvgConTres):
+     - con más grupos de 3 que de 4, cada grupo juega con tres scores y en los
+       grupos de 4 (o de 5) sale uno (o dos) POR SORTEO, al consolidar. El
+       sorteo se guarda en la fecha (fueraGvG) y no se repite: si se cancela y
+       se vuelve, sale lo mismo. Solo se vuelve a sortear un grupo que cambió.
+     - si no, a cada grupo de 3 se le presta uno de un grupo de 4 (Regla 10). */
+  const conTres = gvgConTres(groups.map((x) => x.playerIds.length));
+  const sorteoValido = (g) => {
+    const f = (g.fueraGvG || []).filter((id) => g.playerIds.includes(id));
+    return f.length > 0 && f.length === g.playerIds.length - 3 && f.length === (g.fueraGvG || []).length;
+  };
+  const aSortear = conTres ? groups.filter((x) => x.playerIds.length > 3) : [];
+  const sortearFuera = () => updateEvent((ev) => ({
+    groups: (ev.groups || []).map((g) => {
+      if (!aSortear.some((x) => x.id === g.id) || sorteoValido(g)) return g;
+      return { ...g, fueraGvG: shuffleIds(g.playerIds).slice(0, g.playerIds.length - 3), fueraGvGEl: new Date().toISOString(), fueraGvGPor: me.id };
+    }),
+  }));
+
   // El jugador prestado (grupos de 3) se decide recién al consolidar, con
   // todos los scores ya ingresados: llega en `choices` como {groupId: playerId}.
   const consolidate = (choices = {}) => {
@@ -3996,6 +4137,8 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
         id: i + 1, start: salidaDe(g),
         players: ids.map((pid) => ({ id: pid, name: resolveName(pid, players), hcp: typeof g.hcps[pid] === "number" ? g.hcps[pid] : parseInt(g.hcps[pid]) || 0, gross: g.scores[pid].map((s) => parseInt(s)) })),
         pairs: autoPairsIds(ids), loanPlayerId: choices[g.id] || g.loanPlayerId, dropPlayerId: g.dropPlayerId,
+        // Con más grupos de 3 que de 4: quién no cuenta en Grupos vs. Grupos (sorteo).
+        ...(sorteoValido(g) ? { fueraGvG: g.fueraGvG.slice() } : {}),
       };
     });
     /* `createdBy` viaja también en la fecha guardada. En una ronda casual (sin
@@ -4058,6 +4201,11 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
       <div>
         <div style={{ fontFamily: "'Fraunces'", fontWeight: 600, fontSize: 24, color: C.green }}>{event.name}</div>
         <div style={{ color: "#7a8780", fontSize: 13.5, marginTop: 4 }}>{course?.name} · {event.date}</div>
+        {community.id !== "libre" && nombreOrganizador && (
+          <div data-organiza style={{ color: "#7a8780", fontSize: 12.5, marginTop: 2 }}>
+            Organiza <b style={{ color: C.green }}>{nombreOrganizador}</b>{event.createdBy === me.id ? " (tú)" : ""}
+          </div>
+        )}
         <div style={{ marginTop: 8, display: "flex", gap: 6, flexWrap: "wrap" }}>
           <Chip tone={event.status === "cerrado" ? "neutral" : "gold"}>{STATUS[event.status]}</Chip>
           {esPorVuelta(event.recorrido) && <Chip tone="gold">⛳ {RECORRIDOS[event.recorrido].corto}</Chip>}
@@ -4068,15 +4216,16 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
         <Btn variant="ghost" onClick={onClose}>{mode === "play" ? "← Volver" : "← Volver a eventos"}</Btn>
       </div>
       {/* Muchas veces se sabe recién en la cancha que una vuelta está cerrada:
-          el administrador lo puede cambiar mientras la fecha no esté cerrada. */}
-      {admin && event.status !== "cerrado" && (
+          quien organiza (o un administrador) lo puede cambiar mientras la fecha
+          no esté cerrada. */}
+      {organiza && event.status !== "cerrado" && (
         <div style={{ flexBasis: "100%" }}>
           <Pildoras titulo="Hoyos habilitados" valor={event.recorrido || "18"} onCambiar={cambiarRecorrido}
             opciones={Object.entries(RECORRIDOS).map(([k, v]) => [k, v.corto])} />
           {esPorVuelta(event.recorrido) && <ExplicaRecorrido recorrido={event.recorrido} cancha={cancha} plegado abierta={verIndices} onAlternar={() => setVerIndices((v) => !v)} />}
         </div>
       )}
-      {!(admin && event.status !== "cerrado") && esPorVuelta(event.recorrido) && (
+      {!(organiza && event.status !== "cerrado") && esPorVuelta(event.recorrido) && (
         <div style={{ flexBasis: "100%" }}><ExplicaRecorrido recorrido={event.recorrido} cancha={cancha} plegado abierta={verIndices} onAlternar={() => setVerIndices((v) => !v)} /></div>
       )}
     </div>
@@ -4085,8 +4234,8 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
   // ---- render por estado ----
   if (event.status === "inscripcion") {
     const iAmIn = registered.includes(me.id);
-    const prefer4 = community.prefer4 !== false;
-    const armado = armadoSugerido(registered.length, prefer4);
+    const modo = modoArmado(community);
+    const armado = armadoSugerido(registered.length, modo);
     const cupos = armado.grupos.reduce((s, g) => s + g, 0);
     return (
       <div>
@@ -4106,7 +4255,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
             {registered.length === 0 && <div style={{ color: "#7a8780", fontSize: 13.5 }}>Nadie inscrito todavía. Usa "Avisar por WhatsApp" para convocar a la comunidad.</div>}
             {registered.map((id, i) => {
               const esInvitado = guestIdSet.has(id);
-              const puedoRetirar = admin || id === me.id;
+              const puedoRetirar = organiza || id === me.id;
               const espera = i >= cupos;
               return (
                 <span key={id} title={espera ? "En lista de espera" : `${i + 1}º en inscribirse`}
@@ -4128,23 +4277,24 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
             <div style={{ marginTop: 12, padding: 12, background: C.cream, borderRadius: 12, fontSize: 13 }}>
               <div><b style={{ color: C.green }}>{registered.length} inscritos → {textoArmado(armado.grupos)}</b>{armado.espera > 0 && <> · <b style={{ color: C.gold }}>{armado.espera} en lista de espera</b></>}</div>
               <div style={{ color: "#7a8780", fontSize: 12.5, marginTop: 4 }}>
-                Los números son el orden de inscripción: si hay que dejar gente fuera, esperan los últimos.
-                {prefer4 ? " La comunidad prioriza grupos de 4." : " La comunidad completa con grupos de 3 o de 5."}
+                {modo === "4y3" && "Se sale de a 4 y, si no se llena, de a 3 (de 5 solo si son justo 5). Juegan todos."}
+                {modo === "4y3o5" && "La comunidad completa con grupos de 3 o de 5. Juegan todos."}
+                {modo === "solo4" && "La comunidad juega solo en grupos de 4. Los números son el orden de inscripción: si sobran uno o dos, esperan los últimos."}
               </div>
               {armado.espera > 0 && (
                 <div style={{ color: "#7a8780", fontSize: 12.5, marginTop: 4 }}>
-                  Si prefieren que jueguen todos: <b>{textoArmado(armadoSugerido(registered.length, false).grupos)}</b>. El armado es una sugerencia; los grupos los haces tú en el siguiente paso.
+                  Si prefieren que jueguen todos: <b>{textoArmado(armadoSugerido(registered.length, "4y3").grupos)}</b>. El armado es una sugerencia: los grupos se arman en el siguiente paso, a mano o al azar.
                 </div>
               )}
             </div>
           )}
-          {registered.length > 0 && (admin || registered.includes(me.id)) && (
+          {registered.length > 0 && (organiza || registered.includes(me.id)) && (
             <div style={{ fontSize: 12, color: "#7a8780", marginTop: 8 }}>Toca la ✕ para retirar a alguien que ya no puede jugar.</div>
           )}
         </Card>
-        {admin && (
+        {organiza && (
           <Card style={{ padding: 18, marginBottom: 14 }}>
-            <div style={{ fontSize: 12.5, fontWeight: 700, color: C.green, textTransform: "uppercase", marginBottom: 8 }}>Inscribir miembros (admin)</div>
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: C.green, textTransform: "uppercase", marginBottom: 8 }}>Inscribir miembros</div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               {memberPool.map((m) => {
                 const sel = registered.includes(m.id);
@@ -4162,9 +4312,21 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
             </div>
           </Card>
         )}
-        {admin && <Btn disabled={registered.length < 3} onClick={() => updateEvent({ status: "grupos", groups: groups.length ? groups : [{ id: 1, start: 1, playerIds: [], hcps: {}, scorerId: null, loanPlayerId: null, dropPlayerId: null, scores: {} }] })}>Cerrar inscripción y armar grupos →</Btn>}
-        {admin && registered.length < 3 && <div style={{ fontSize: 12.5, color: "#7a8780", marginTop: 8 }}>Se necesitan al menos 3 inscritos ({registered.length} por ahora). Suma miembros o invitados arriba.</div>}
-        {!admin && <div style={{ color: "#7a8780", fontSize: 13 }}>El administrador cerrará la inscripción y armará los grupos.</div>}
+        {/* Al cerrar la inscripción, quien organiza elige: armar los grupos a
+            mano o que salgan al azar con la regla de armado de la comunidad. */}
+        {organiza && (
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <Btn variant="gold" disabled={registered.length < 3 || hayScores} onClick={armarAlAzar}>🎲 Cerrar inscripción y armar al azar</Btn>
+            <Btn variant="ghost" disabled={registered.length < 3} onClick={() => updateEvent({ status: "grupos", groups: groups.length ? groups : [{ id: 1, start: 1, playerIds: [], hcps: {}, scorerId: null, loanPlayerId: null, dropPlayerId: null, scores: {} }] })}>Cerrar inscripción y armar grupos a mano →</Btn>
+          </div>
+        )}
+        {organiza && registered.length >= 3 && (
+          <div style={{ fontSize: 12.5, color: "#7a8780", marginTop: 8 }}>
+            Al azar: {textoArmado(armado.grupos)}{armado.espera > 0 ? ` (${armado.espera} en espera)` : ""}, con anotador y hándicap ya puestos. Después se puede cambiar todo a mano.
+          </div>
+        )}
+        {organiza && registered.length < 3 && <div style={{ fontSize: 12.5, color: "#7a8780", marginTop: 8 }}>Se necesitan al menos 3 inscritos ({registered.length} por ahora). Suma miembros o invitados arriba.</div>}
+        {!organiza && <div style={{ color: "#7a8780", fontSize: 13 }}>{nombreOrganizador ? `Organiza ${nombreOrganizador}: cerrará la inscripción y armará los grupos.` : "El administrador cerrará la inscripción y armará los grupos."}</div>}
       </div>
     );
   }
@@ -4174,8 +4336,8 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
     return (
       <div>
         <Head />
-        {!admin && <Card style={{ padding: 18, color: "#7a8780" }}>El administrador está armando los grupos.</Card>}
-        {admin && (
+        {!organiza && <Card style={{ padding: 18, color: "#7a8780" }}>{nombreOrganizador ? `${nombreOrganizador} (organiza) está armando los grupos.` : "El administrador está armando los grupos."}</Card>}
+        {organiza && (
           <>
             <Card style={{ padding: 14, marginBottom: 12, background: C.cream }}>
               <div style={{ fontSize: 12.5, fontWeight: 700, color: C.green, textTransform: "uppercase", marginBottom: 8 }}>Agregar invitado (no es de la comunidad)</div>
@@ -4204,9 +4366,21 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
               )}
             </Card>
             {(() => {
-              const armado = armadoSugerido(registered.length, community.prefer4 !== false);
+              const armado = armadoSugerido(registered.length, modoArmado(community));
               return (
                 <div style={{ fontSize: 13, color: "#7a8780", marginBottom: 10 }}>
+                  <Card data-armar-azar style={{ padding: 14, marginBottom: 10 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+                      <div style={{ flex: "1 1 220px", fontSize: 13, color: "#5c6b63", lineHeight: 1.45 }}>
+                        <b style={{ color: C.green }}>🎲 Grupos al azar</b> con la regla de la comunidad: {textoArmado(armado.grupos)}{armado.espera > 0 ? ` (${armado.espera} en espera)` : ""}. Salen con anotador y hándicap; después se cambia a mano lo que haga falta.
+                        {event.armadoAlAzar && event.armadoAlAzar.por && (
+                          <div style={{ fontSize: 12, marginTop: 4, color: "#7a8780" }}>Los grupos de abajo los sorteó {resolveName(event.armadoAlAzar.por, players)}.</div>
+                        )}
+                        {hayScores && <div style={{ fontSize: 12, marginTop: 4, color: C.red, fontWeight: 600 }}>Ya hay golpes anotados: los grupos no se pueden rearmar al azar.</div>}
+                      </div>
+                      <Btn variant="gold" disabled={hayScores || registered.length < 3} onClick={armarAlAzar}>🎲 Armar al azar</Btn>
+                    </div>
+                  </Card>
                   <div><b style={{ color: C.green }}>{registered.length} inscritos → sugerido: {textoArmado(armado.grupos)}</b>{armado.espera > 0 && <> · {armado.espera} en lista de espera</>}</div>
                   {unassigned.length > 0 && (
                     <div style={{ marginTop: 3 }}>
@@ -4219,9 +4393,10 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
             })()}
             {groups.map((g) => (
               <Card key={g.id} style={{ padding: 16, marginBottom: 12 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-                  <div style={{ fontWeight: 700, fontFamily: "'Fraunces'", fontSize: 17, color: C.green }}>Grupo {g.id}</div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                {/* En el celular, la salida baja a su propia línea en vez de partir "Grupo 1" en dos. */}
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+                  <div style={{ fontWeight: 700, fontFamily: "'Fraunces'", fontSize: 17, color: C.green, whiteSpace: "nowrap" }}>Grupo {g.id}</div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <span style={{ fontSize: 12.5, fontWeight: 700, color: C.green }}>SALIDA</span>
                     {/* Con una sola vuelta abierta todos salen por ella: no hay qué elegir. */}
                     {fija
@@ -4247,19 +4422,28 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
                         <div style={{ fontSize: 12.5, color: C.green, fontWeight: 700 }}>Aj. {g.hcps[pid] === "" || g.hcps[pid] == null ? "—" : adjustedHcp(g.hcps[pid], community.rulePct)}</div>
                       </div>
                     ))}
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 8 }}>
+                    {/* Dos columnas en la computadora; en el celular, una debajo de la otra
+                        (si no, el nombre del anotador queda cortado). */}
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", columnGap: 10, marginTop: 8 }}>
                       <Field label="Anotador del grupo">
                         <select style={{ ...inputStyle, padding: "8px 10px" }} value={g.scorerId || ""} onChange={(e) => setGroup(g.id, { scorerId: e.target.value || null })}>
                           <option value="">Elegir…</option>
                           {anotadoresPosibles(g).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
                         </select>
                       </Field>
-                      {g.playerIds.length === 3 && (
+                      {g.playerIds.length === 3 && groups.length > 1 && !conTres && (
                         <div style={{ fontSize: 12.5, color: "#7a8780", alignSelf: "end", paddingBottom: 14 }}>
                           Grupo de 3: el jugador <b>prestado</b> para Grupos vs. Grupos se elige al final, al consolidar el evento.
                         </div>
                       )}
-                      {g.playerIds.length === 5 && (
+                      {/* Con más grupos de 3 que de 4, Grupos vs. Grupos se juega con
+                          3 scores por grupo: en los de 4 (o 5) sale uno (o dos) por sorteo. */}
+                      {g.playerIds.length > 3 && conTres && (
+                        <div data-nota-sorteo style={{ fontSize: 12.5, color: "#7a8780", alignSelf: "end", paddingBottom: 14 }}>
+                          Hay más grupos de 3 que de 4: en Grupos vs. Grupos cada grupo juega con 3. Aquí <b>sale{g.playerIds.length - 3 > 1 ? `n ${g.playerIds.length - 3}` : " uno"} por sorteo</b>, al consolidar.
+                        </div>
+                      )}
+                      {g.playerIds.length === 5 && !conTres && (
                         <Field label="Eliminar (Grupos vs. Grupos)">
                           <select style={{ ...inputStyle, padding: "8px 10px" }} value={g.dropPlayerId || ""} onChange={(e) => setGroup(g.id, { dropPlayerId: e.target.value || null })}>
                             <option value="">Automático</option>
@@ -4480,14 +4664,16 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
     }
     // El prestado solo existe para Grupos vs. Grupos: con un único grupo ese
     // concurso no se juega y no hay de dónde prestar, así que no se pregunta.
-    const threeGroups = groups.length > 1 ? groups.filter((x) => x.playerIds.length === 3) : [];
+    // Con más grupos de 3 que de 4 tampoco: ahí no se presta, se sortea quién sale.
+    const threeGroups = groups.length > 1 && !conTres ? groups.filter((x) => x.playerIds.length === 3) : [];
     const grossTotal = (pid) => {
       for (const gr of groups) { const s = gr.scores[pid]; if (s && s.length) return s.reduce((sum, v) => sum + (parseInt(v) || 0), 0); }
       return null;
     };
     const allLoansChosen = threeGroups.every((x) => loanChoices[x.id]);
+    const faltaSorteo = aSortear.filter((x) => !sorteoValido(x));
     const startConsolidate = () => {
-      if (threeGroups.length > 0) { setLoanChoices({}); setLoanStep(true); }
+      if (threeGroups.length > 0 || aSortear.length > 0) { setLoanChoices({}); setLoanStep(true); }
       else consolidate({});
     };
     return (
@@ -4502,13 +4688,13 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
           {groups.map((g) => {
             const done = groupFilled(g);
             // Sortear/elegir parejas y reemplazar jugadores son cambios que
-            // afectan las cuentas: los hace el anotador del grupo o un
-            // administrador de la comunidad, no cualquiera del grupo.
-            const canDraw = admin || g.scorerId === me.id;
+            // afectan las cuentas: los hace el anotador del grupo, quien organiza
+            // la fecha o un administrador de la comunidad, no cualquiera del grupo.
+            const canDraw = organiza || g.scorerId === me.id;
             const iScore = puedeAnotar(g);
-            // El anotador se puede cambiar durante el juego: lo hace el admin
-            // o el propio anotador (para pasarle la posta a otro del grupo).
-            const puedeCambiarAnotador = admin || g.scorerId === me.id;
+            // El anotador se puede cambiar durante el juego: lo hace quien
+            // organiza (o un admin) o el propio anotador (para pasarle la posta).
+            const puedeCambiarAnotador = organiza || g.scorerId === me.id;
             return (
               <Card key={g.id} style={{ padding: 16 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
@@ -4518,6 +4704,11 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
                     <div style={{ fontSize: 12.5, color: anotadorValido(g) ? "#7a8780" : C.red, marginTop: 3, fontWeight: anotadorValido(g) ? 400 : 700 }}>
                       {anotadorValido(g) ? <>Anotador: {resolveName(g.scorerId, players)}{g.scorerId === me.id ? " (tú)" : ""}</> : "⚠️ Sin anotador con cuenta"}
                     </div>
+                    {conTres && g.playerIds.length > 3 && sorteoValido(g) && (
+                      <div data-sorteo-hecho={g.id} style={{ fontSize: 12.5, color: "#7a8780", marginTop: 3 }}>
+                        🎲 No cuenta{g.fueraGvG.length > 1 ? "n" : ""} en Grupos vs. Grupos: <b>{g.fueraGvG.map((id) => resolveName(id, players)).join(" y ")}</b> (sorteo)
+                      </div>
+                    )}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                     {done ? <Chip tone="green">Completo</Chip> : <Chip tone="neutral">Pendiente</Chip>}
@@ -4540,8 +4731,8 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
                 )}
                 {/* La salida define qué hoyos son Front y cuáles Back: si se
                     puso mal, se corrige aquí sin rehacer los grupos. Lo puede
-                    hacer el admin (desde la comunidad) y el anotador del grupo. */}
-                {(admin || g.scorerId === me.id) && !fija && <SalidaEditable start={g.start} onChange={(h) => cambiarSalida(g, h)} />}
+                    hacer quien organiza (o un admin) y el anotador del grupo. */}
+                {(organiza || g.scorerId === me.id) && !fija && <SalidaEditable start={g.start} onChange={(h) => cambiarSalida(g, h)} />}
                 <TeeDraw g={g} players={players} canDraw={canDraw} onDraw={(final, dm) => setGroup(g.id, { drawnOrder: final, drawnMode: dm })} />
                 {canDraw && (swapFor === g.id ? (
                   <div style={{ marginTop: 10, padding: "10px 12px", background: C.cream, borderRadius: 12, border: `1.5px dashed ${C.redSoft}` }}>
@@ -4574,7 +4765,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
                         const hcpsAt = { ...(g.hcpsAt || {}) }; delete hcpsAt[swapOut]; hcpsAt[swapIn] = Date.now();
                         const scores = { ...g.scores }; delete scores[swapOut];
                         const scorerId = g.scorerId === swapOut ? swapIn : g.scorerId;
-                        setGroup(g.id, { playerIds, hcps, hcpsAt, scores, scorerId, drawnOrder: null, drawnMode: null });
+                        setGroup(g.id, { playerIds, hcps, hcpsAt, scores, scorerId, drawnOrder: null, drawnMode: null, fueraGvG: null });
                         if (!registered.includes(swapIn)) updateEvent({ registered: [...registered, swapIn] });
                         setSwapFor(null); setSwapOut(""); setSwapIn("");
                       }}>Confirmar cambio</Btn>
@@ -4588,7 +4779,41 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
           })}
         </div>
 
-        {admin && loanStep && (
+        {organiza && loanStep && conTres && (
+          <Card style={{ padding: 18, marginBottom: 14, border: `1.5px solid ${C.gold}` }}>
+            <div style={{ fontFamily: "'Fraunces'", fontWeight: 600, fontSize: 18, color: C.green, marginBottom: 6 }}>Grupos vs. Grupos: cada grupo juega con 3</div>
+            <div style={{ fontSize: 13, color: "#5c6b63", marginBottom: 12, lineHeight: 1.55 }}>
+              Hay más grupos de 3 que de 4 ({textoArmado(groups.map((x) => x.playerIds.length))}), así que no se presta a nadie:
+              en <b>Grupos vs. Grupos</b> cada grupo juega con <b>tres scores</b> y en cada grupo de 4 sale uno{groups.some((x) => x.playerIds.length === 5) ? " (en el de 5, dos)" : ""}, <b>por sorteo</b>.
+              El que sale sigue jugando todo lo demás (individual, parejas, medal) y cobra o paga este concurso con su grupo, como cualquiera.
+            </div>
+            <div style={{ display: "grid", gap: 8, marginBottom: 12 }}>
+              {aSortear.map((x) => {
+                const c = nombresCortos(x.playerIds, players);
+                const listo = sorteoValido(x);
+                return (
+                  <div key={x.id} data-sorteo-grupo={x.id} style={{ padding: "9px 12px", borderRadius: 10, background: listo ? "rgba(212,168,67,.12)" : C.cream, fontSize: 13.5, lineHeight: 1.45 }}>
+                    <b style={{ color: C.green }}>Grupo {x.id}</b> <span style={{ color: "#7a8780" }}>({x.playerIds.map(c).join(", ")})</span>
+                    <div>{listo
+                      ? <>No cuenta en Grupos vs. Grupos: <b>{x.fueraGvG.map((id) => resolveName(id, players)).join(" y ")}</b> 🎲</>
+                      : <span style={{ color: "#7a8780" }}>Falta sortear quién no cuenta.</span>}</div>
+                  </div>
+                );
+              })}
+            </div>
+            {faltaSorteo.length > 0 ? (
+              <Btn variant="gold" onClick={sortearFuera}>🎲 Sortear quién no cuenta</Btn>
+            ) : (
+              <div style={{ fontSize: 12.5, color: "#7a8780" }}>El sorteo quedó guardado en la fecha y no se repite.</div>
+            )}
+            <div style={{ display: "flex", justifyContent: "space-between", marginTop: 14, gap: 10, flexWrap: "wrap" }}>
+              <Btn variant="ghost" onClick={() => setLoanStep(false)}>Cancelar</Btn>
+              <Btn variant="gold" disabled={faltaSorteo.length > 0} onClick={() => { setLoanStep(false); consolidate({}); }}>Confirmar y consolidar →</Btn>
+            </div>
+          </Card>
+        )}
+
+        {organiza && loanStep && !conTres && (
           <Card style={{ padding: 18, marginBottom: 14, border: `1.5px solid ${C.gold}` }}>
             <div style={{ fontFamily: "'Fraunces'", fontWeight: 600, fontSize: 18, color: C.green, marginBottom: 6 }}>Jugador prestado para grupos de 3</div>
             <div style={{ fontSize: 13, color: "#7a8780", marginBottom: 12 }}>
@@ -4621,7 +4846,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
           </Card>
         )}
 
-        {admin && !loanStep && (
+        {organiza && !loanStep && (
           <div style={{ display: "flex", justifyContent: "space-between" }}>
             {/* una ronda rápida nunca pasó por la etapa de inscripción/grupos */}
             {event.quick ? <Btn variant="ghost" onClick={onClose}>← Salir</Btn>
@@ -4648,15 +4873,15 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
                     ))}
                   </div>
                   <div style={{ fontSize: 11.5, color: "#7a8780", marginTop: 9, lineHeight: 1.5 }}>
-                    Lo completa el anotador de ese grupo. Si esa persona ya se fue, un administrador puede
-                    ponerse como anotador del grupo y terminar la tarjeta.
+                    Lo completa el anotador de ese grupo. Si esa persona ya se fue, quien organiza (o un
+                    administrador) puede ponerse como anotador del grupo y terminar la tarjeta.
                   </div>
                 </Card>
               )}
               <div style={{ color: "#7a8780", fontSize: 13 }}>
                 {event.quick
                   ? "Cuando todas las tarjetas estén completas se calculan los resultados. Mientras tanto puedes salir: lo anotado queda guardado."
-                  : "Cuando todos los grupos estén completos, el admin consolida el evento."}
+                  : `Cuando todos los grupos estén completos, ${organiza ? "consolidas tú el evento (o un administrador)" : nombreOrganizador ? `${nombreOrganizador} (organiza) o un administrador consolida el evento` : "un administrador consolida el evento"}.`}
               </div>
             </div>
           );
@@ -4717,7 +4942,8 @@ function CommunityRulesEditor({ community, courses, onCancel, onSave }) {
     front: community.bet.front, back: community.bet.back, match: community.bet.match, bye: community.bet.bye,
     medalTokens: community.medal?.tokens || 0, medalPct: community.medal?.rulePct || 100, regla8: !!community.regla8,
     multiStroke: !!community.multiStroke,
-    prefer4: community.prefer4 !== false,
+    armado: modoArmado(community),
+    miembrosOrganizan: !!community.miembrosOrganizan,
   });
   const [map, setMap] = useState(community.regla8Map || {});
   const [rk, setRk] = useState({ wMoney: rankWeights(community).pctMoney, wPart: rankWeights(community).pctPart });
@@ -4763,14 +4989,21 @@ function CommunityRulesEditor({ community, courses, onCancel, onSave }) {
           </span>
         </span>
       </label>
+      {/* Cómo se arman los grupos al cerrar la inscripción (a mano es la
+          sugerencia; al azar, la regla que se aplica). */}
+      <Field label="Armado de grupos" hint={`Ejemplos: 10 inscritos → ${textoArmado(armadoSugerido(10, f.armado).grupos)}${armadoSugerido(10, f.armado).espera ? ` y ${armadoSugerido(10, f.armado).espera} esperan` : ""}; 13 → ${textoArmado(armadoSugerido(13, f.armado).grupos)}${armadoSugerido(13, f.armado).espera ? ` y ${armadoSugerido(13, f.armado).espera} espera` : ""}.`}>
+        <select data-armado style={inputStyle} value={f.armado} onChange={(e) => setF({ ...f, armado: e.target.value })}>
+          {Object.entries(MODOS_ARMADO).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </select>
+      </Field>
       <label style={{ display: "flex", alignItems: "flex-start", gap: 10, marginBottom: 10, cursor: "pointer" }}>
-        <input type="checkbox" checked={f.prefer4} onChange={(e) => setF({ ...f, prefer4: e.target.checked })} style={{ width: 18, height: 18, marginTop: 2 }} />
+        <input data-miembros-organizan type="checkbox" checked={f.miembrosOrganizan} onChange={(e) => setF({ ...f, miembrosOrganizan: e.target.checked })} style={{ width: 18, height: 18, marginTop: 2 }} />
         <span style={{ fontSize: 13.5 }}>
-          <b>Priorizar grupos de 4</b>: al cerrar la inscripción se sugiere jugar en grupos de cuatro (con un solo grupo de 3 si sobran justo tres).
+          <b>Cualquier miembro puede organizar fechas</b>: crea la fecha, cierra la inscripción, arma los grupos (a mano o al azar), designa anotadores y consolida.
           <span style={{ display: "block", color: "#7a8780", fontSize: 12.5, marginTop: 2 }}>
-            {f.prefer4
-              ? "Activada: con 13 inscritos se sugieren 3 grupos de 4 y el último en inscribirse queda en lista de espera."
-              : "Desactivada: juegan todos, completando con grupos de 3 o de 5 (13 inscritos → 4, 4 y 5)."}
+            {f.miembrosOrganizan
+              ? "Activada: todos los miembros ven «+ Crear evento». Reabrir una fecha cerrada y la auditoría siguen siendo de los administradores."
+              : "Desactivada: solo los administradores crean fechas."}
           </span>
         </span>
       </label>
@@ -4842,7 +5075,9 @@ function CommunityRulesEditor({ community, courses, onCancel, onSave }) {
           rulePct: +f.rulePct || 0, tokenValue: +f.tokenValue || 0, currency: f.currency,
           bet: { front: +f.front || 0, back: +f.back || 0, match: +f.match || 0, bye: +f.bye || 0 },
           medal: { tokens: +f.medalTokens || 0, rulePct: +f.medalPct || 100 },
-          regla8: !!f.regla8, regla8Map: map, multiStroke: !!f.multiStroke, prefer4: !!f.prefer4,
+          regla8: !!f.regla8, regla8Map: map, multiStroke: !!f.multiStroke,
+          // `prefer4` queda por compatibilidad con versiones viejas de la app.
+          armado: f.armado, prefer4: f.armado !== "4y3o5", miembrosOrganizan: !!f.miembrosOrganizan,
           rank: { wMoney: +rk.wMoney || 0, wPart: +rk.wPart || 0 },
           pozo: pz.filter((c) => (c.name || "").trim()).map((c) => ({ name: c.name.trim(), pct: +c.pct || 0 })),
         })}>Guardar reglas</Btn>
@@ -4945,6 +5180,12 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
   const commEvents = events.filter((e) => e.communityId === community.id);
   const iAmAdmin = isAdmin(community, me.id);
   const isOwner = community.admin === me.id;
+  /* Crear una fecha: los administradores siempre; los miembros, si la
+     comunidad lo permite (⚙️ Reglas → "Cualquier miembro puede organizar
+     fechas"). Quien la crea la organiza: cierra la inscripción, arma los
+     grupos, designa anotadores y consolida. Reabrir y auditar siguen siendo
+     de los administradores. */
+  const puedoCrearFecha = iAmAdmin || (!!community.miembrosOrganizan && (community.members || []).includes(me.id));
   const managingEvent = commEvents.find((e) => e.id === managingEventId);
 
   const toggleAdmin = (pid) => {
@@ -5546,10 +5787,16 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
         ) : (
           <div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, flexWrap: "wrap", gap: 8 }}>
-              <div style={{ fontSize: 13, color: "#7a8780" }}>{iAmAdmin ? "Crea eventos y los miembros se inscriben." : "Los administradores crean los eventos; tú te inscribes."}</div>
-              {iAmAdmin && <Btn variant="gold" onClick={() => { setEvForm({ name: "", courseId: courses[0]?.id, date: new Date().toISOString().slice(0, 10) }); setCreatingEvent(true); }}>+ Crear evento</Btn>}
+              <div style={{ fontSize: 13, color: "#7a8780", flex: "1 1 240px", lineHeight: 1.5 }}>
+                {iAmAdmin
+                  ? (community.miembrosOrganizan ? "Crea eventos y los miembros se inscriben. Cualquier miembro también puede organizar una fecha." : "Crea eventos y los miembros se inscriben.")
+                  : puedoCrearFecha
+                    ? "Cualquier miembro puede organizar una fecha: la creas, cierras la inscripción, armas los grupos (a mano o al azar), designas anotadores y consolidas."
+                    : "Los administradores crean los eventos; tú te inscribes."}
+              </div>
+              {puedoCrearFecha && <Btn variant="gold" onClick={() => { setEvForm({ name: "", courseId: courses[0]?.id, date: new Date().toISOString().slice(0, 10) }); setCreatingEvent(true); }}>+ Crear evento</Btn>}
             </div>
-            {commEvents.length === 0 ? <Card style={{ padding: 22, color: "#7a8780" }}>No hay eventos activos. {iAmAdmin ? "Crea el primero." : ""}</Card> : (
+            {commEvents.length === 0 ? <Card style={{ padding: 22, color: "#7a8780" }}>No hay eventos activos. {puedoCrearFecha ? "Crea el primero." : ""}</Card> : (
               <div style={{ display: "grid", gap: 10 }}>
                 {commEvents.map((e) => {
                   const [lbl, tone] = EVSTATUS[e.status] || ["—", "neutral"];
@@ -6308,7 +6555,8 @@ export default function App() {
   // ¿Anoto yo algún grupo? Ser administrador NO da permiso de anotar: define
   // quién anota, pero para escribir tiene que designarse a sí mismo.
   const isScorer = (ev) => (ev.groups || []).some((g) => g.scorerId === me.id);
-  const isEventAdmin = (ev) => { const c = communityForEvent(ev, communities); return !!c && isAdmin(c, me.id); };
+  // Gestiona la fecha quien la organiza (la creó) o un administrador de su comunidad.
+  const isEventAdmin = (ev) => { const c = communityForEvent(ev, communities); return !!c && (isAdmin(c, me.id) || (!!ev.createdBy && ev.createdBy === me.id)); };
   const etiquetaEvento = (ev) => (isScorer(ev) ? "Anotar scores →" : isEventAdmin(ev) ? "Gestionar →" : "👀 Ver en vivo →");
   const EVJUMP_STATUS = { inscripcion: ["Inscripción abierta", "gold"], grupos: ["Armando grupos", "gold"], jugando: ["En juego", "green"] };
 

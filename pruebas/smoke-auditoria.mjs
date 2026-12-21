@@ -49,7 +49,8 @@ await page.locator('button:has-text("Entrar")').first().click();
 await page.waitForSelector("text=Money List");
 { const ac = page.locator('button:has-text("Aceptar")'); if (await ac.count()) { await ac.first().click(); await page.waitForTimeout(300); } }
 
-// Una fecha de 2 grupos de 3 (para que haya Individual general y préstamo).
+// Una fecha de 2 grupos de 3 (para que haya Individual general). Con más grupos
+// de 3 que de 4, en Grupos vs. Grupos cada grupo juega con sus 3 scores.
 await page.click('button:has-text("Eventos")');
 await page.click('button:has-text("+ Crear evento")');
 await page.fill('input[placeholder*="Fecha 5"]', "Sábado");
@@ -108,7 +109,7 @@ await llenarGrupo(0, [4, 5, 4]);
 await llenarGrupo(1, [5, 4, 4]);
 await page.locator('button:has-text("Consolidar")').first().click();
 await page.waitForTimeout(800);
-// Dos grupos de 3: hay que elegir el jugador prestado de cada uno (regla 10).
+// Dos grupos de 3: no hay préstamo ni sorteo; se confirma y se consolida.
 {
   const selectores = page.locator("select");
   const n = await selectores.count();
@@ -139,7 +140,7 @@ await page.waitForTimeout(400);
   T("muestra la tarjeta de los dos grupos", (txt.match(/^Grupo \d$/gm) || []).length >= 2, (txt.match(/^Grupo \d$/gm) || []).join(" · "));
   T("con el hándicap y los strokes de cada jugador", /hcp \d+ · aj\. -?\d+ · \d+ str/.test(txt),
     (txt.match(/hcp \d+ · aj\. -?\d+ · \d+ str/g) || []).slice(0, 3).join(" | "));
-  T("explica que los grupos de 3 llevan préstamo", /regla 10/.test(txt));
+  T("explica que con más grupos de 3 que de 4 cada grupo juega con 3, sin préstamo", /cada grupo jugó con 3 scores, sin préstamo/.test(txt));
   T("y avisa de los invitados", /invitados?[^\n]*money list/.test(txt), (txt.match(/\d+ invitados?[^\n]*/) || [])[0]);
   // Los totales de la tarjeta tienen que ser los de verdad: 3 pares de 4 y 15 de 4 = 73... se lee del DOM.
   const tot = await page.locator("text=/^Tot$/").count();

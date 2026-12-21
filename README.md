@@ -115,21 +115,21 @@ vivo, pero en **solo lectura**.
 - El anotador tiene que **tener cuenta**: un invitado no entra a la app, así
   que no aparece como opción.
 - Se puede **cambiar durante el juego** desde la tarjeta del grupo, con el
-  selector **Anota**. Lo pueden hacer el administrador y el propio anotador
-  (para pasarle la posta).
-- Un administrador que quiera anotar primero se designa a sí mismo; aparece
-  como opción en cualquier grupo por si el anotador no llegó.
+  selector **Anota**. Lo pueden hacer quien organiza la fecha, el administrador
+  y el propio anotador (para pasarle la posta).
+- Quien organiza (o un administrador) que quiera anotar primero se designa a sí
+  mismo; aparece como opción en cualquier grupo por si el anotador no llegó.
 
 Los cambios de un grupo —**sortear o elegir las parejas**, **reemplazar un
 jugador**, **cambiar el anotador** y **corregir el hoyo de salida**— también
-quedan en manos del anotador de ese grupo y de los administradores de la
-comunidad. Los demás jugadores del grupo solo miran.
+quedan en manos del anotador de ese grupo, de quien organiza la fecha y de los
+administradores de la comunidad. Los demás jugadores del grupo solo miran.
 
 ## Corregir el hoyo de salida
 
 Con los grupos ya armados, cada tarjeta de grupo trae el selector **Salida ·
-Hoyo 1 / Hoyo 10**. Lo pueden cambiar el administrador y el anotador de ese
-grupo, también desde la pantalla de anotación. Los golpes anotados no se
+Hoyo 1 / Hoyo 10**. Lo pueden cambiar quien organiza, el administrador y el
+anotador de ese grupo, también desde la pantalla de anotación. Los golpes anotados no se
 mueven: lo que cambia es qué nueve cuenta como Front y cuál como Back (y con
 eso los caminos). Si ya hay scores, avisa antes de aplicarlo.
 
@@ -144,7 +144,9 @@ borrar una fecha ya cerrada hay que reabrirla primero.
 
 En un evento consolidado, el administrador tiene **↩︎ Reabrir para corregir**:
 la fecha sale de la Money List, se corrige la tarjeta y se vuelve a
-consolidar. Queda registrado cuántas veces se corrigió.
+consolidar. Queda registrado cuántas veces se corrigió. Reabrir (y la
+auditoría de la fecha) es **solo de los administradores**, aunque la fecha la
+haya organizado un miembro.
 
 Los borrados (una cancha, una fecha reabierta) no se eliminan de la base: se
 **marcan** como borrados. Así la marca viaja a los demás celulares en vez de
@@ -202,7 +204,29 @@ Puntos donde la planilla es explícita y la app los sigue:
 - **Mayoría que anula** (reglas 24 y 36): por **grupos** en Grupos vs. Grupos,
   por **jugadores** en los individuales, por **parejas** en Pareja vs. Pareja.
 - **Préstamo** (regla 10): el jugador que completa un grupo de 3 se toma de un
-  **grupo de cuatro**.
+  **grupo de cuatro**. Si hay **más grupos de 3 que de 4** no se presta: cada
+  grupo juega con 3 scores (ver «Grupos de 3 y de 5»).
+
+## Fechas organizadas por los miembros
+
+Por defecto, las fechas de una comunidad las crean sus administradores. En
+**⚙️ Reglas → Cualquier miembro puede organizar fechas**, el administrador
+deja que cualquier miembro cree una. Quien la crea **la organiza** —la fecha lo
+dice arriba: «Organiza Diego Guinea»— y puede hacer lo mismo que un
+administrador con esa fecha:
+
+- inscribir a otros miembros y agregar invitados, y retirar inscritos;
+- cerrar la inscripción y armar los grupos, **a mano o al azar**;
+- designar y cambiar a los anotadores, corregir salidas y reemplazar jugadores;
+- elegir los hoyos habilitados y consolidar los resultados.
+
+**Reabrir** una fecha ya cerrada y la **auditoría** siguen siendo solo de los
+administradores. Los demás miembros se inscriben (o se retiran ellos mismos) y
+miran. Si el administrador vuelve a apagar el permiso, los miembros dejan de ver
+**+ Crear evento**.
+
+Las rondas rápidas de una comunidad funcionan igual: quien la empezó la puede
+consolidar.
 
 ## Inscripción y armado de grupos
 
@@ -211,35 +235,62 @@ dejar a alguien fuera: espera el último. Cada alta y cada baja lleva su hora, a
 que dos celulares inscribiendo gente a la vez no se pisan ni "reviven" a quien
 fue retirado.
 
-Al cerrar la inscripción la app **sugiere** el armado. Los grupos válidos son de
-3, 4 o 5 — nunca de 1 ni de 2, y confirmar los grupos exige que todos estén en
-ese rango:
+Los grupos válidos son de 3, 4 o 5 — nunca de 1 ni de 2, y confirmar los grupos
+exige que todos estén en ese rango. Cada comunidad elige en **⚙️ Reglas →
+Armado de grupos** cómo se arman:
 
-- Con **Priorizar grupos de 4** activada (por defecto, en ⚙️ Reglas): se juega en
-  grupos de cuatro, con un único grupo de 3 si sobran justo tres. Con 13
-  inscritos → 3 grupos de 4 y 1 en lista de espera; con 15 → 3 de 4 y 1 de 3.
-- Desactivada: juegan todos, completando con grupos de 3 o de 5. Con 13 → 4, 4
-  y 5; con 14 → 4, 4, 3 y 3.
+- **De 4, y si no se llena, de 3** (por defecto): juegan todos. Se sale de a 4
+  y lo que no llena un grupo de 4 va en grupos de 3; de 5 solo si son justo 5.
 
-Cuando el armado deja gente esperando, la pantalla muestra también la
-alternativa donde juegan todos. Es una sugerencia: los grupos los arma el
-administrador.
+  | Inscritos | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | Grupos | 3+3 | 4+3 | 4+4 | 3+3+3 | 4+3+3 | 4+4+3 | 4+4+4 | 4+3+3+3 | 4+4+3+3 | 4+4+4+3 | 4×4 | 4+4+3+3+3 |
+
+- **De 4, completando con grupos de 3 o de 5**: juegan todos. Con 13 → 4, 4 y 5;
+  con 14 → 4, 4, 3 y 3. (Es lo que hacía la casilla vieja «Priorizar grupos de
+  4» desmarcada.)
+- **Solo de 4**: si sobran uno o dos, esperan los últimos en inscribirse. Con 13
+  → 3 grupos de 4 y 1 en lista de espera; si sobran justo tres, van en un grupo
+  de 3.
+
+Al cerrar la inscripción, quien organiza elige:
+
+- **🎲 Cerrar inscripción y armar al azar**: la app baraja a los inscritos y
+  arma los grupos con la regla de la comunidad. Cada grupo sale con los
+  hándicaps puestos y con un anotador con cuenta (quien organiza, si le tocó en
+  ese grupo; si no, el primero con cuenta). Todo se puede cambiar a mano antes
+  de confirmar, y **🎲 Armar al azar** vuelve a barajar mientras no haya golpes
+  anotados. Queda registrado quién sorteó.
+- **Cerrar inscripción y armar grupos a mano**: la app muestra el armado
+  sugerido y los grupos se arman tocando los nombres.
 
 Las listas de jugadores de la comunidad —miembros, inscribir al evento,
 reemplazar a alguien en un grupo— van en **orden alfabético**.
 
-## Grupos de 3 y de 5
+En **Grupos vs. Grupos** todos los grupos tienen que jugar con la misma
+cantidad de scores. Cuántos depende de cuántos grupos de 3 y de 4 hay:
 
-- **Grupo de 5**: la pareja base (los dos primeros del grupo) juega contra las
-  tres combinaciones de los otros tres — tres matches internos de parejas, uno
-  por cada par posible. En **Grupos vs. Grupos** el grupo juega con cuatro
-  scores: al consolidar se elige (o se sortea) a quién se le deja fuera; ese
-  jugador **sigue jugando todo lo demás** —individual, medal, parejas— y cobra
-  o paga el resultado de su grupo como cualquiera.
-- **Grupo de 3**: se completa con un jugador **de un grupo de cuatro**. Es solo un
-  **préstamo de score**: presta su tarjeta para el mejor bola del grupo de 3,
-  pero él cobra o paga únicamente con **su propio** grupo. No gana ni pierde
-  doble.
+- **Más grupos de 3 que de 4** (10 = 4+3+3, 13 = 4+3+3+3, 9 = 3+3+3): cada grupo
+  juega con **3 scores** y no se presta a nadie. En cada grupo de 4 **sale uno,
+  por sorteo** (en uno de 5, dos). El sorteo se hace al consolidar, con el botón
+  **🎲 Sortear quién no cuenta**, y queda guardado en la fecha: si se cancela y
+  se vuelve, sale lo mismo; solo se vuelve a sortear un grupo cuyos jugadores
+  cambiaron. Quien sale **sigue jugando todo lo demás** —individual, parejas,
+  medal— y cobra o paga Grupos vs. Grupos con su grupo, como cualquiera. En los
+  resultados el grupo figura «sin Diego Guinea (sorteo)».
+- **Tantos grupos de 4 como de 3, o más de 4** (7 = 4+3, 14 = 4+4+3+3, 11 =
+  4+4+3): cada grupo juega con **4 scores** y a cada grupo de 3 se le presta
+  uno, como siempre:
+  - **Grupo de 3**: se completa con un jugador **de un grupo de cuatro**. Es
+    solo un **préstamo de score**: presta su tarjeta para el mejor bola del grupo
+    de 3, pero él cobra o paga únicamente con **su propio** grupo. No gana ni
+    pierde doble.
+  - **Grupo de 5**: juega con cuatro scores: al consolidar se elige a quién se
+    le deja fuera (si no, el último); ese jugador sigue jugando todo lo demás.
+
+Dentro del grupo, el **grupo de 5** juega así: la pareja base (los dos primeros
+del grupo) contra las tres combinaciones de los otros tres — tres matches
+internos de parejas, uno por cada par posible.
 
 La **mayoría que anula los caminos** se cuenta por participantes del concurso:
 en Grupos vs. Grupos, **grupos** (regla 24 de la planilla: «más del 50% del no.
