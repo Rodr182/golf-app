@@ -6,14 +6,17 @@
 //   node scripts/videos/grabar.mjs 2,4        → los videos 2 y 4
 //
 // Los datos son de una comunidad inventada ("Los Birdies") en la versión local
-// de la app (build:local): nunca se toca la base de datos real. Los videos
-// quedan en SALIDA (por defecto, la carpeta videos/ del directorio actual).
+// de la app (build:local): nunca se toca la base de datos real. Los videos (y
+// la imagen de portada de cada uno) quedan en frontend/public/videos, que se
+// publica con la app: ahí los ve la sección «Cómo se usa». Con SALIDA=otra/ruta
+// van a otro lado.
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
-import { BASE, abrirNavegador, nuevoContexto, grabar, portada, tocar, senalar, escribir, deslizar, arriba, mostrar, pausa, armarVideo, limpiar } from "./herramientas.mjs";
+import { fileURLToPath } from "node:url";
+import { BASE, abrirNavegador, nuevoContexto, grabar, portada, tocar, senalar, escribir, deslizar, arriba, mostrar, pausa, armarVideo, portadaJpg, duracionDe, limpiar } from "./herramientas.mjs";
 
-const SALIDA = path.resolve(process.env.SALIDA || "videos");
+const SALIDA = path.resolve(process.env.SALIDA || fileURLToPath(new URL("../../frontend/public/videos", import.meta.url)));
 const TRABAJO = path.resolve(process.env.TRABAJO || "/tmp/gb-videos");
 const ESTADOS = path.join(TRABAJO, "estados");
 mkdirSync(SALIDA, { recursive: true });
@@ -482,8 +485,7 @@ for (const k of cuales) {
   const partes = await v.grabar(browser, dir);
   const salida = path.join(SALIDA, v.archivo);
   if (partes.length === 1) {
-    const r = armarVideo(partes[0], { titulo: v.titulo, salida, recorteInicio: 0.3 });
-    console.log(`  ${v.archivo}: ${r.duracion.toFixed(1)} s`);
+    armarVideo(partes[0], { titulo: v.titulo, salida, recorteInicio: 0.3 });
   } else {
     const piezas = partes.map((p, i) => {
       const s = path.join(dir, `parte${i}.mp4`);
@@ -492,8 +494,10 @@ for (const k of cuales) {
     });
     writeFileSync(path.join(dir, "partes.txt"), piezas.map((s) => `file '${s}'`).join("\n") + "\n");
     execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", path.join(dir, "partes.txt"), "-c", "copy", "-movflags", "+faststart", salida]);
-    console.log(`  ${v.archivo}: ${partes.length} partes`);
   }
+  portadaJpg(salida, salida.replace(/\.mp4$/, ".jpg"));
+  // La sección «Cómo se usa» muestra cuánto dura cada video (VIDEOS_AYUDA, en App.jsx).
+  console.log(`  ${v.archivo}: ${Math.round(duracionDe(salida))} s`);
   // Los cuadros sueltos pesan mucho: se borran apenas está el MP4.
   if (!process.env.GUARDAR_CUADROS) for (const p of partes) limpiar(path.dirname(p.cuadros[0].archivo));
 }

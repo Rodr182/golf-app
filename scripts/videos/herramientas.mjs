@@ -14,6 +14,9 @@ const ESCALA = 2;                                    // píxeles reales por punt
 export const ANCHO = CEL.width * ESCALA;             // 780
 export const ALTO_APP = CEL.height * ESCALA;         // 1688
 export const FRANJA = 330;                           // franja de subtítulos (arriba)
+// El MP4 final sale de 720 de ancho (720 × 1862): con más de 1920 de alto,
+// algunos Android no lo pueden reproducir.
+export const ANCHO_VIDEO = 720;
 const VERDE = "0x0a2a20";
 
 // El formato de las fechas (dd/mm/aaaa) lo toma Chromium del idioma del
@@ -198,11 +201,24 @@ ${eventos.join("\n")}
   const assArchivo = path.join(dir, "subs.ass");
   writeFileSync(assArchivo, ass);
   const filtro = `fps=30,scale=${ANCHO}:${ALTO_APP}:flags=lanczos,pad=${ANCHO}:${ALTO_APP + FRANJA}:0:${FRANJA}:color=${VERDE},` +
-    `drawbox=x=0:y=${FRANJA - 6}:w=${ANCHO}:h=6:color=0xd4a843@1:t=fill,subtitles=subs.ass,format=yuv420p`;
+    `drawbox=x=0:y=${FRANJA - 6}:w=${ANCHO}:h=6:color=0xd4a843@1:t=fill,subtitles=subs.ass,` +
+    `scale=${ANCHO_VIDEO}:-2:flags=lanczos,format=yuv420p`;
+  // H.264 High 4.0: lo reproduce cualquier celular. (Forzar cuadros completos
+  // más seguidos duplica el peso: la pantalla casi no cambia entre uno y otro.)
   execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", "lista.txt",
     "-vf", filtro, "-c:v", "libx264", "-preset", "slow", "-crf", "23", "-tune", "animation",
+    "-profile:v", "high", "-level:v", "4.0",
     "-movflags", "+faststart", "-an", path.resolve(salida)], { cwd: dir, stdio: "inherit" });
   return { duracion: total };
 }
+
+/* La imagen que se ve antes de que arranque el video: un cuadro de la portada. */
+export function portadaJpg(mp4, jpg, segundo = 1.3) {
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-ss", String(segundo), "-i", mp4, "-frames:v", "1",
+    "-vf", "scale=360:-2:flags=lanczos", "-q:v", "4", jpg]);
+}
+
+export const duracionDe = (mp4) => parseFloat(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration",
+  "-of", "csv=p=0", mp4]).toString());
 
 export const limpiar = (dir) => { if (existsSync(dir)) rmSync(dir, { recursive: true, force: true }); };

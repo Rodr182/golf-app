@@ -35,11 +35,22 @@ Para empezar: crea tu cuenta → **Comunidades → + Nueva comunidad** → defin
 las reglas → comparte el enlace de la app con tu grupo para que postulen.
 También puedes jugar sin comunidad desde **Iniciar Ronda → Ronda libre**.
 
-Para quien recién llega hay cinco **videos tutoriales** cortos, en formato de
-celular y con subtítulos: crear la cuenta, inscribirse, anotar scores, ver
-resultados y organizar una fecha. Se graban con la app de verdad y una
-comunidad inventada; `scripts/videos/LEEME.md` explica cómo volver a
-grabarlos cuando la app cambie.
+## Cómo se usa (videos)
+
+Para quien recién llega hay cinco **videos tutoriales** cortos dentro de la
+app, en formato de celular y con subtítulos (no tienen sonido): crear la
+cuenta, inscribirse, anotar scores, ver resultados y organizar una fecha.
+
+- Se abren desde el inicio (**▶ Cómo se usa**) y también desde la pantalla de
+  entrar (**¿Primera vez? Mira cómo se usa GolfBuddy**), sin tener cuenta.
+- El enlace de la app terminado en **`#videos`** abre esa sección directo. Va
+  en el mensaje de **📲 Invitar** de cada comunidad, y la misma sección tiene
+  un botón para mandarlo por WhatsApp.
+- Cada video se baja recién cuando alguien lo abre: la lista no gasta datos.
+
+Se graban con la app de verdad y una comunidad inventada. Viven en
+`frontend/public/videos/` y se publican con la app. Cuando la app cambie y
+queden viejos, `scripts/videos/LEEME.md` explica cómo volver a grabarlos.
 
 ## Instalar la app en el celular
 
@@ -496,5 +507,6 @@ Build and deployment → Source: "GitHub Actions"**.
 
 - `frontend/` — la web app (React + Vite). Toda la lógica está en `frontend/src/App.jsx`.
 - `frontend/src/config.js` — credenciales de Supabase (vacías = modo local).
+- `frontend/public/videos/` — los videos de «Cómo se usa», con su portada; `scripts/videos/` los vuelve a grabar.
 - `supabase/migrations/` — el esquema de la base de datos para el modo nube.
 - `backend/` — esqueleto de servidor Express (no se usa; Supabase lo reemplaza).

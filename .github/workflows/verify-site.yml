@@ -35,6 +35,15 @@ jobs:
             curl -s "https://rodr182.github.io/golf-app/$js" -o /tmp/app.js
             grep -c "supabase" /tmp/app.js > /dev/null && echo "BUNDLE_HAS_SUPABASE=yes" || echo "BUNDLE_HAS_SUPABASE=no"
             grep -c "shjeytwdjxpgnnrbaxqh" /tmp/app.js > /dev/null && echo "BUNDLE_HAS_PROJECT_URL=yes" || echo "BUNDLE_HAS_PROJECT_URL=no"
+            grep -c "data-como-se-usa" /tmp/app.js > /dev/null && echo "BUNDLE_HAS_VIDEOS=yes" || echo "BUNDLE_HAS_VIDEOS=no"
+            # Los videos de «Cómo se usa». El iPhone solo reproduce un video si
+            # el servidor lo entrega por partes: pedir 2 bytes tiene que dar 206.
+            echo "== Videos =="
+            for v in 1-crea-tu-cuenta 2-inscribete 3-anota-los-scores 4-resultados 5-organiza-una-fecha; do
+              r=$(curl -s -o /dev/null -r 0-1 -w "%{http_code} %{content_type}" "https://rodr182.github.io/golf-app/videos/$v.mp4")
+              p=$(curl -s -o /dev/null -w "%{http_code} %{content_type}" "https://rodr182.github.io/golf-app/videos/$v.jpg")
+              echo "$v: mp4 $r | portada $p"
+            done
           else
             echo "SITE_FAIL"
           fi

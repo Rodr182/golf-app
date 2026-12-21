@@ -1811,7 +1811,10 @@ function NuevaPassword({ onListo }) {
   );
 }
 
-function Auth({ onAuth, players, setPlayers }) {
+/* `verVideos`: los videos de «Cómo se usa», que se pueden ver antes de tener
+   cuenta. Lo maneja la app (es su vista "ayuda"), para que al volver y entrar
+   se llegue al inicio y no otra vez a los videos. */
+function Auth({ onAuth, players, setPlayers, verVideos = false, setVerVideos = () => {} }) {
   const [mode, setMode] = useState("login");   // login | signup | recuperar
   const [f, setF] = useState({ name: "", last: "", last2: "", email: "", birth: "", pass: "", pass2: "", hcp: "" });
   const [err, setErr] = useState("");
@@ -1875,6 +1878,17 @@ function Auth({ onAuth, players, setPlayers }) {
       const next = [...players, u]; setPlayers(next); onAuth(u);
     }
   };
+
+  if (verVideos) return (
+    <div style={{ minHeight: "100%", flex: "1 0 auto", background: C.cream, padding: "22px 14px 48px" }}>
+      <div style={{ maxWidth: 760, margin: "0 auto" }}>
+        <div style={{ fontFamily: "'Fraunces',serif", fontWeight: 900, fontSize: 28, color: C.green, letterSpacing: -.5, marginBottom: 16 }}>
+          Golf<span style={{ color: C.gold }}>Buddy</span>
+        </div>
+        <ComoSeUsa volverTexto="← Entrar o crear cuenta" onVolver={() => setVerVideos(false)} />
+      </div>
+    </div>
+  );
 
   return (
     <div style={{ minHeight: "100%", flex: "1 0 auto", display: "grid", placeItems: "center", padding: "40px 16px",
@@ -1959,6 +1973,10 @@ function Auth({ onAuth, players, setPlayers }) {
           </>
           )}
         </Card>
+        <button data-ver-videos onClick={() => setVerVideos(true)} style={{ display: "block", margin: "18px auto 0", border: "none", background: "transparent",
+          color: C.lime, fontWeight: 700, fontSize: 14.5, cursor: "pointer", fontFamily: "'Spline Sans',sans-serif", textDecoration: "underline", textUnderlineOffset: 3 }}>
+          ▶ ¿Primera vez? Mira cómo se usa GolfBuddy
+        </button>
       </div>
     </div>
   );
@@ -5255,6 +5273,7 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
                 + `1️⃣ Entra a: ${url}\n`
                 + `2️⃣ Crea tu cuenta (nombre, correo y tu hándicap)\n`
                 + `3️⃣ Ve a *Comunidades* → *${community.name}* → *Postular*\n\n`
+                + `🎬 Si es tu primera vez, mira cómo se usa (videos cortos): ${url}${HASH_VIDEOS}\n\n`
                 + `Te acepto y ya podrás inscribirte a las fechas 👊`;
               window.open("https://wa.me/?text=" + encodeURIComponent(msg), "_blank");
             }}>📲 Invitar</Btn>
@@ -5996,6 +6015,107 @@ function TarjetaInstalar() {
   );
 }
 
+/* ---------------- CÓMO SE USA: los videos tutoriales ----------------
+   Cinco videos cortos grabados con la app de verdad (scripts/videos), que
+   viven en public/videos y se publican con la app. Cada uno se baja recién
+   cuando alguien lo abre: la lista no precarga nada, así no gasta datos.
+   El enlace «app#videos» abre esta sección directo, con o sin sesión: va en la
+   invitación por WhatsApp, para que quien llega nuevo los vea antes de empezar.
+   Si se vuelven a grabar, `dura` se actualiza con lo que imprime el script. */
+const VIDEOS_AYUDA = [
+  { id: "1-crea-tu-cuenta", titulo: "Crea tu cuenta y únete a tu comunidad", texto: "Crear la cuenta, instalar la app en el celular y postular a tu comunidad.", dura: "37 s" },
+  { id: "2-inscribete", titulo: "Inscríbete en una fecha", texto: "Inscribirte desde el aviso del inicio, salirte si no puedes ir y avisar por WhatsApp.", dura: "26 s" },
+  { id: "3-anota-los-scores", titulo: "Anota los scores de tu grupo", texto: "Los hándicaps del día y los golpes hoyo por hoyo, escribiendo o con + y −.", dura: "40 s" },
+  { id: "4-resultados", titulo: "Resultados, Money List y tu perfil", texto: "La Money List, el detalle de cada fecha, y tu plata y tu juego en «Yo».", dura: "39 s" },
+  { id: "5-organiza-una-fecha", titulo: "Organiza una fecha", texto: "Crear la fecha, armar los grupos al azar, el sorteo de Grupos vs. Grupos y consolidar.", dura: "1 min 19 s" },
+];
+const HASH_VIDEOS = "#videos";
+const pideVideos = () => { try { return window.location.hash === HASH_VIDEOS; } catch { return false; } };
+const olvidarHashVideos = () => {
+  try { if (window.location.hash === HASH_VIDEOS) window.history.replaceState(null, "", window.location.pathname + window.location.search); } catch {}
+};
+const enlaceVideos = () => window.location.origin + window.location.pathname + HASH_VIDEOS;
+
+function ComoSeUsa({ onVolver, volverTexto = "← Volver" }) {
+  const [viendo, setViendo] = useState(null);     // índice del video abierto
+  const [termino, setTermino] = useState(false);  // el abierto llegó al final
+  const v = viendo == null ? null : VIDEOS_AYUDA[viendo];
+  const abrir = (i) => { setTermino(false); setViendo(i); };
+  const cerrar = () => setViendo(null);
+  // Con un video abierto: Escape lo cierra y la página de atrás no se mueve.
+  useEffect(() => {
+    if (viendo == null) return;
+    const tecla = (e) => { if (e.key === "Escape") setViendo(null); };
+    window.addEventListener("keydown", tecla);
+    const antes = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { window.removeEventListener("keydown", tecla); document.body.style.overflow = antes; };
+  }, [viendo]);
+  const compartir = () => {
+    const msg = "🎬 Cómo se usa GolfBuddy: 5 videos cortos (crear la cuenta, inscribirse, anotar scores, ver resultados y organizar una fecha).\n\n" + enlaceVideos();
+    window.open("https://wa.me/?text=" + encodeURIComponent(msg), "_blank");
+  };
+  const botonClaro = { color: C.cream, borderColor: "rgba(246,241,227,.45)" };
+  return (
+    <div data-como-se-usa style={{ maxWidth: 760 }}>
+      {onVolver && <Btn variant="ghost" onClick={onVolver} style={{ marginBottom: 14 }}>{volverTexto}</Btn>}
+      <div style={{ fontFamily: "'Fraunces'", fontWeight: 600, fontSize: 24, color: C.green, marginBottom: 6 }}>Cómo se usa GolfBuddy</div>
+      <div style={{ color: "#6b7a72", fontSize: 14, marginBottom: 16, lineHeight: 1.5 }}>
+        Cinco videos cortos, grabados con la app. No tienen sonido: todo va en los subtítulos.
+      </div>
+      <div style={{ display: "grid", gap: 10 }}>
+        {VIDEOS_AYUDA.map((x, i) => (
+          <button key={x.id} data-video={x.id} onClick={() => abrir(i)} style={{
+            display: "flex", gap: 14, alignItems: "center", width: "100%", textAlign: "left", cursor: "pointer",
+            background: C.paper, border: `1px solid ${C.line}`, borderRadius: 18, padding: "14px 16px",
+            fontFamily: "'Spline Sans',sans-serif", color: C.ink }}>
+            <span aria-hidden="true" style={{ flexShrink: 0, width: 44, height: 44, borderRadius: 999, background: C.green, color: C.cream,
+              display: "grid", placeItems: "center", fontSize: 15, paddingLeft: 3, boxSizing: "border-box" }}>▶</span>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <span style={{ display: "block", fontWeight: 700, fontSize: 15.5, color: C.green, lineHeight: 1.3 }}>{i + 1}. {x.titulo}</span>
+              <span style={{ display: "block", fontSize: 13, color: "#6b7a72", marginTop: 3, lineHeight: 1.45 }}>{x.texto}</span>
+            </span>
+            <span style={{ flexShrink: 0, fontSize: 12.5, fontWeight: 700, color: "#7a8780", whiteSpace: "nowrap" }}>{x.dura}</span>
+          </button>
+        ))}
+      </div>
+      <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", marginTop: 16 }}>
+        <Btn variant="gold" onClick={compartir}>📲 Compartir por WhatsApp</Btn>
+        <span style={{ fontSize: 12.5, color: "#7a8780", lineHeight: 1.5, flex: "1 1 220px" }}>
+          Mándale el enlace a quien recién empieza: abre esta página directo, aunque todavía no tenga cuenta.
+        </span>
+      </div>
+
+      {v && (
+        <div role="dialog" aria-modal="true" aria-label={v.titulo} data-reproductor={v.id}
+          onClick={(e) => { if (e.target === e.currentTarget) cerrar(); }}
+          style={{ position: "fixed", inset: 0, zIndex: 80, background: "rgba(6,24,18,.95)", overflowY: "auto",
+            display: "flex", flexDirection: "column", alignItems: "center",
+            padding: "calc(12px + env(safe-area-inset-top, 0px)) 12px calc(16px + env(safe-area-inset-bottom, 0px))" }}>
+          <div style={{ width: "100%", maxWidth: 520, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 10 }}>
+            <div style={{ color: C.cream, fontWeight: 700, fontSize: 14.5, lineHeight: 1.3 }}>{viendo + 1}. {v.titulo}</div>
+            <button onClick={cerrar} style={{ flexShrink: 0, border: "1px solid rgba(246,241,227,.4)", background: "transparent", color: C.cream,
+              borderRadius: 10, padding: "7px 13px", fontWeight: 700, fontSize: 13.5, cursor: "pointer", fontFamily: "'Spline Sans',sans-serif" }}>✕ Cerrar</button>
+          </div>
+          {/* Alto completo a la vista: el ancho sale del alto disponible (los
+              videos son verticales, 720 × 1862). Sin sonido, así que puede
+              arrancar solo; playsInline para que el iPhone no lo abra aparte. */}
+          <video key={v.id} src={`./videos/${v.id}.mp4`} poster={`./videos/${v.id}.jpg`}
+            controls autoPlay muted playsInline preload="auto" onEnded={() => setTermino(true)}
+            style={{ display: "block", width: "min(100%, 420px, calc((100vh - 150px) * 720 / 1862))", maxWidth: "100%", height: "auto",
+              aspectRatio: "720 / 1862", borderRadius: 14, background: "#000" }} />
+          <div style={{ display: "flex", gap: 10, marginTop: 12, flexWrap: "wrap", justifyContent: "center" }}>
+            {viendo > 0 && <Btn variant="ghost" onClick={() => abrir(viendo - 1)} style={botonClaro}>← Anterior</Btn>}
+            {viendo < VIDEOS_AYUDA.length - 1
+              ? <Btn variant={termino ? "gold" : "ghost"} onClick={() => abrir(viendo + 1)} style={termino ? undefined : botonClaro}>Siguiente →</Btn>
+              : <Btn variant={termino ? "gold" : "ghost"} onClick={cerrar} style={termino ? undefined : botonClaro}>Listo</Btn>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SubscriptionView({ me, onSetPlan, myOwnedCommunities, onToggleCommunityPro }) {
   const pro = userIsPro(me);
   const Plan = ({ title, price, features, active, cta, onClick, tone }) => (
@@ -6229,7 +6349,15 @@ export default function App() {
   const [histCards, setHistCards] = useState([]);   // tarjetas previas a la app (solo lectura)
   const [roundsAll, setRounds] = useState([]);
   const [me, setMe] = useState(null);
-  const [view, setView] = useState("home");
+  // "ayuda" son los videos de «Cómo se usa»: el enlace app#videos entra ahí.
+  const [view, setView] = useState(() => (pideVideos() ? "ayuda" : "home"));
+  useEffect(() => { if (view !== "ayuda") olvidarHashVideos(); }, [view]);
+  // Con la app ya abierta, tocar un enlace app#videos no recarga la página.
+  useEffect(() => {
+    const alCambiar = () => { if (pideVideos()) setView("ayuda"); };
+    window.addEventListener("hashchange", alCambiar);
+    return () => window.removeEventListener("hashchange", alCambiar);
+  }, []);
   const [openCommunity, setOpenCommunity] = useState(null);
   const [roundCommunity, setRoundCommunity] = useState(null);
   const [eventsAll, setEvents] = useState([]);
@@ -6519,7 +6647,8 @@ export default function App() {
   if (recuperando) return <NuevaPassword onListo={() => { setRecuperando(false); limpiarHash(); }} />;
   if (!ready) return <div style={{ minHeight: 400, display: "grid", placeItems: "center", color: C.green }}>Cargando…</div>;
   // En columna, para que el fondo verde de la pantalla de entrar llegue hasta abajo.
-  if (!me) return <div style={{ fontFamily: "'Spline Sans',sans-serif", display: "flex", flexDirection: "column" }}><Auth onAuth={login} players={players} setPlayers={setPlayers} /></div>;
+  if (!me) return <div style={{ fontFamily: "'Spline Sans',sans-serif", display: "flex", flexDirection: "column" }}><Auth onAuth={login} players={players} setPlayers={setPlayers}
+    verVideos={view === "ayuda"} setVerVideos={(si) => setView(si ? "ayuda" : "home")} /></div>;
 
   const myCommunitiesList = communities.filter((c) => c.members.includes(me.id) || c.admin === me.id);
   const myCommunities = myCommunitiesList.length ? myCommunitiesList : communities;
@@ -6688,6 +6817,7 @@ export default function App() {
               <div style={{ display: "flex", gap: 10, marginTop: 20, flexWrap: "wrap" }}>
                 <Btn variant="gold" onClick={() => setView("round")}>Iniciar una ronda</Btn>
                 <Btn variant="ghost" style={{ color: C.cream, borderColor: "rgba(246,241,227,.45)" }} onClick={() => setView("communities")}>Mis comunidades</Btn>
+                <Btn variant="ghost" style={{ color: C.cream, borderColor: "rgba(246,241,227,.45)" }} onClick={() => setView("ayuda")}>▶ Cómo se usa</Btn>
               </div>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", gap: 14 }}>
@@ -6708,6 +6838,8 @@ export default function App() {
         )}
 
         {view === "subscription" && <SubscriptionView me={me} onSetPlan={setPlan} myOwnedCommunities={myOwnedCommunities} onToggleCommunityPro={toggleCommunityPro} />}
+
+        {view === "ayuda" && <ComoSeUsa onVolver={() => setView("home")} />}
 
         {view === "player" && <PlayerView me={me} rounds={rounds} roundsStats={roundsStats} communities={communities} players={players} courses={courses} onSaveProfile={saveProfile} onChangePassword={changePassword} />}
 
