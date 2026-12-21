@@ -2277,10 +2277,37 @@ function HoleByHole({ course, start, playerList, scores, rulePct, onSet, multiSt
   );
 }
 
+/* ---- TABLAS DE PLATA EN EL CELULAR ----
+   Una tabla de seis columnas no entra en un celular: los números se pegaban
+   ("−S/.80.00+S/.0.00") y el resultado quedaba cortado por el borde. En el
+   celular cada fila lleva el puesto, el nombre y el número que importa, grande
+   a la derecha y sin partirse; las demás cifras van debajo del nombre, en
+   letra chica y cada una con su nombre, acomodándose solas en una o dos líneas. */
+const COLS_CEL = "22px minmax(0,1fr) auto";
+const filaCel = (i) => ({ display: "grid", gridTemplateColumns: COLS_CEL, columnGap: 10, padding: "11px 14px", alignItems: "start",
+  borderTop: `1px solid ${C.line}`, background: i % 2 ? C.cream : C.paper });
+const cabeceraCel = { display: "grid", gridTemplateColumns: COLS_CEL, columnGap: 10, background: C.greenDeep, color: C.lime, fontWeight: 700, fontSize: 12.5, padding: "10px 14px" };
+const colorPlata = (v) => (v >= 0 ? C.green : C.red);
+function Cifras({ items, tam = 12 }) {
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: "2px 12px", fontSize: tam, color: "#7a8780", marginTop: 3, lineHeight: 1.45 }}>
+      {items.filter(Boolean).map(([nombre, valor, color], i) => (
+        <span key={i} style={{ whiteSpace: "nowrap" }}>{nombre} <b style={{ color: color || C.ink, fontWeight: 700 }}>{valor}</b></span>
+      ))}
+    </div>
+  );
+}
+const puestoCel = (destacado) => ({ fontWeight: 800, color: destacado ? C.gold : "#9aa69e", fontFamily: "'Fraunces'", lineHeight: 1.4 });
+const montoCel = (v) => ({ textAlign: "right", fontWeight: 800, color: colorPlata(v), fontFamily: "'Fraunces'", fontSize: 17, whiteSpace: "nowrap", lineHeight: 1.3 });
+
 /* ---------------- VISTA DE RESULTADOS ---------------- */
 function Results({ results, community, course = null }) {
   const cur = community.currency;
+  const enCelular = useMedia("(max-width: 680px)");
   const sorted = [...results.rows].sort((a, b) => b.totalMoney - a.totalMoney);
+  // En el celular las columnas de la tabla de concursos van más juntas, para
+  // dejarle lugar al nombre del concurso.
+  const pad = enCelular ? "6px 4px" : "6px 8px", padCab = enCelular ? "4px 4px" : "4px 8px";
   return (
     <div>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 18 }}>
@@ -2290,55 +2317,96 @@ function Results({ results, community, course = null }) {
         <Chip tone="green">{results.rows.length} jugadores</Chip>
       </div>
       <Card style={{ overflow: "hidden", marginBottom: 20 }}>
-        <div style={{ display: "grid", gridTemplateColumns: "26px 1.4fr .8fr .9fr .9fr 1fr", background: C.greenDeep, color: C.lime, fontWeight: 700, fontSize: 12.5, padding: "10px 14px" }}>
-          <div>#</div><div>Jugador</div><div style={{ textAlign: "right" }}>Equipo</div><div style={{ textAlign: "right" }}>Evento</div><div style={{ textAlign: "right" }}>Tokens</div><div style={{ textAlign: "right" }}>Resultado</div>
-        </div>
-        {sorted.map((r, i) => (
-          <div key={r.id} style={{ display: "grid", gridTemplateColumns: "26px 1.4fr .8fr .9fr .9fr 1fr", padding: "11px 14px", alignItems: "center",
-            borderTop: `1px solid ${C.line}`, background: i % 2 ? C.cream : C.paper }}>
-            <div style={{ fontWeight: 800, color: i === 0 ? C.gold : "#9aa69e", fontFamily: "'Fraunces'" }}>{i + 1}</div>
-            <div style={{ fontWeight: 600 }}>{r.name} {r.guest && <Chip tone="gold">Invitado</Chip>} <span style={{ color: "#9aa69e", fontSize: 12 }}>· hcp {r.adj}</span></div>
-            <div style={{ textAlign: "right", color: r.teamMoney >= 0 ? C.green : C.red, fontSize: 13 }}>{money(r.teamMoney, cur)}</div>
-            <div style={{ textAlign: "right", color: r.groupMoney >= 0 ? C.green : C.red, fontSize: 13 }}>{money(r.groupMoney, cur)}</div>
-            <div style={{ textAlign: "right", fontWeight: 600, fontSize: 13 }}>{fmtTokSigned(r.totalTok)}</div>
-            <div style={{ textAlign: "right", fontWeight: 800, color: r.totalMoney >= 0 ? C.green : C.red, fontFamily: "'Fraunces'", fontSize: 16 }}>{money(r.totalMoney, cur)}</div>
-          </div>
-        ))}
+        {enCelular ? (
+          <>
+            <div style={cabeceraCel}><div>#</div><div>Jugador</div><div style={{ textAlign: "right" }}>Resultado</div></div>
+            {sorted.map((r, i) => (
+              <div key={r.id} style={filaCel(i)}>
+                <div style={puestoCel(i === 0)}>{i + 1}</div>
+                <div>
+                  <div style={{ fontWeight: 600, lineHeight: 1.35 }}>{r.name} {r.guest && <Chip tone="gold">Invitado</Chip>}</div>
+                  <Cifras items={[
+                    ["hcp", r.adj],
+                    ["Equipo", money(r.teamMoney, cur), colorPlata(r.teamMoney)],
+                    ["Evento", money(r.groupMoney, cur), colorPlata(r.groupMoney)],
+                    ["Tokens", fmtTokSigned(r.totalTok)],
+                  ]} />
+                </div>
+                <div style={montoCel(r.totalMoney)}>{money(r.totalMoney, cur)}</div>
+              </div>
+            ))}
+          </>
+        ) : (
+          <>
+            <div style={{ display: "grid", gridTemplateColumns: "26px 1.4fr .8fr .9fr .9fr 1fr", background: C.greenDeep, color: C.lime, fontWeight: 700, fontSize: 12.5, padding: "10px 14px" }}>
+              <div>#</div><div>Jugador</div><div style={{ textAlign: "right" }}>Equipo</div><div style={{ textAlign: "right" }}>Evento</div><div style={{ textAlign: "right" }}>Tokens</div><div style={{ textAlign: "right" }}>Resultado</div>
+            </div>
+            {sorted.map((r, i) => (
+              <div key={r.id} style={{ display: "grid", gridTemplateColumns: "26px 1.4fr .8fr .9fr .9fr 1fr", padding: "11px 14px", alignItems: "center",
+                borderTop: `1px solid ${C.line}`, background: i % 2 ? C.cream : C.paper }}>
+                <div style={{ fontWeight: 800, color: i === 0 ? C.gold : "#9aa69e", fontFamily: "'Fraunces'" }}>{i + 1}</div>
+                <div style={{ fontWeight: 600 }}>{r.name} {r.guest && <Chip tone="gold">Invitado</Chip>} <span style={{ color: "#9aa69e", fontSize: 12 }}>· hcp {r.adj}</span></div>
+                <div style={{ textAlign: "right", color: r.teamMoney >= 0 ? C.green : C.red, fontSize: 13 }}>{money(r.teamMoney, cur)}</div>
+                <div style={{ textAlign: "right", color: r.groupMoney >= 0 ? C.green : C.red, fontSize: 13 }}>{money(r.groupMoney, cur)}</div>
+                <div style={{ textAlign: "right", fontWeight: 600, fontSize: 13 }}>{fmtTokSigned(r.totalTok)}</div>
+                <div style={{ textAlign: "right", fontWeight: 800, color: r.totalMoney >= 0 ? C.green : C.red, fontFamily: "'Fraunces'", fontSize: 16 }}>{money(r.totalMoney, cur)}</div>
+              </div>
+            ))}
+          </>
+        )}
       </Card>
 
-      <div style={{ fontFamily: "'Fraunces'", fontWeight: 600, fontSize: 18, color: C.green, margin: "8px 0 12px" }}>Detalle por concurso</div>
-      <div style={{ display: "grid", gap: 12 }}>
+      <div style={{ fontFamily: "'Fraunces'", fontWeight: 600, fontSize: 18, color: C.green, margin: enCelular ? "8px 0 2px" : "8px 0 12px" }}>Detalle por concurso</div>
+      {enCelular && <div style={{ fontSize: 12, color: "#7a8780", marginBottom: 10 }}>En caminos (tokens) · F: Front · B: Back · M: Match</div>}
+      {/* minmax(0,1fr): cada tarjeta mide lo que mide la pantalla, aunque la
+          tabla de adentro sea más ancha (en ese caso se desliza ella sola). */}
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr)", gap: 12 }}>
         {sorted.map((r) => (
-          <Card key={r.id} style={{ padding: 16 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10 }}>
-              <div style={{ fontWeight: 700, fontSize: 16 }}>{r.name}</div>
-              <div style={{ fontWeight: 800, color: r.totalMoney >= 0 ? C.green : C.red, fontFamily: "'Fraunces'", fontSize: 18 }}>{money(r.totalMoney, cur)}</div>
+          <Card key={r.id} style={{ padding: enCelular ? "14px 12px" : 16 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10, marginBottom: 10 }}>
+              <div style={{ fontWeight: 700, fontSize: 16, minWidth: 0 }}>{r.name}</div>
+              <div style={{ fontWeight: 800, color: r.totalMoney >= 0 ? C.green : C.red, fontFamily: "'Fraunces'", fontSize: 18, whiteSpace: "nowrap" }}>{money(r.totalMoney, cur)}</div>
             </div>
             <div style={{ overflowX: "auto" }}>
               <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
                 <thead><tr style={{ color: "#7a8780", textAlign: "right" }}>
-                  <th style={{ textAlign: "left", padding: "4px 8px" }}>Concurso</th>
-                  <th style={{ padding: "4px 8px" }}>Front</th><th style={{ padding: "4px 8px" }}>Back</th>
-                  <th style={{ padding: "4px 8px" }}>Match</th><th style={{ padding: "4px 8px" }}>Bye</th>
-                  <th style={{ padding: "4px 8px" }}>Total</th>
+                  <th style={{ textAlign: "left", padding: padCab }}>Concurso</th>
+                  {(enCelular ? ["F", "B", "M", "Bye", "Total"] : ["Front", "Back", "Match", "Bye", "Total"]).map((t) => (
+                    <th key={t} style={{ padding: padCab }}>{t}</th>
+                  ))}
                 </tr></thead>
                 <tbody>
-                  {r.contests.map((c, i) => (
-                    <tr key={i} style={{ borderTop: `1px solid ${C.line}`, textAlign: "right" }}>
-                      <td style={{ textAlign: "left", padding: "6px 8px", fontWeight: 600 }}>
-                        {c.name}{c.pairWith ? ` (con ${c.pairWith.join(", ")})` : ""}
-                        {c.meta.carryOver && <span style={{ marginLeft: 6 }}><Chip tone="gold">Carry Over</Chip></span>}
-                        {c.meta.secondVoid && <span style={{ marginLeft: 6 }}><Chip tone="neutral">2da vuelta anulada</Chip></span>}
-                        {c.meta.matchVoid && <span style={{ marginLeft: 6 }}><Chip tone="neutral">Match anulado</Chip></span>}
-                        {c.medal && <span style={{ marginLeft: 6 }}><Chip tone="green">Neto {c.meta.netTotal}</Chip></span>}
-                        {c.meta.medalVoid && <span style={{ marginLeft: 6 }}><Chip tone="neutral">Medal anulado</Chip></span>}
-                      </td>
-                      {["front","back","match","bye"].map((k)=> (
-                        <td key={k} style={{ padding: "6px 8px", color: c[k] > 0 ? C.green : c[k] < 0 ? C.red : "#9aa69e" }}>{c[k] === 0 ? "·" : fmtTokSigned(c[k])}</td>
-                      ))}
-                      <td style={{ padding: "6px 8px", fontWeight: 700 }}>{fmtTokSigned(c.total)}</td>
-                    </tr>
-                  ))}
+                  {r.contests.map((c, i) => {
+                    // Las marcas (Carry Over, anulado…): en la computadora van
+                    // como etiquetas al lado del nombre; en el celular, como texto
+                    // chico debajo, que se acomoda solo en la columna angosta.
+                    const marcas = [
+                      c.meta.carryOver && ["gold", "Carry Over"],
+                      c.meta.secondVoid && ["neutral", "2da vuelta anulada"],
+                      c.meta.matchVoid && ["neutral", "Match anulado"],
+                      c.medal && ["green", `Neto ${c.meta.netTotal}`],
+                      c.meta.medalVoid && ["neutral", "Medal anulado"],
+                    ].filter(Boolean);
+                    const colorMarca = { gold: "#9a7a1c", green: C.green, neutral: "#7a8780" };
+                    return (
+                      <tr key={i} style={{ borderTop: `1px solid ${C.line}`, textAlign: "right" }}>
+                        <td style={{ textAlign: "left", padding: pad, fontWeight: 600 }}>
+                          {c.name}{c.pairWith ? ` (con ${c.pairWith.join(", ")})` : ""}
+                          {enCelular ? (
+                            marcas.length > 0 && (
+                              <div style={{ fontSize: 11.5, fontWeight: 700, lineHeight: 1.35, marginTop: 2 }}>
+                                {marcas.map(([tono, texto], j) => <React.Fragment key={j}>{j > 0 && <span style={{ color: "#9aa69e" }}> · </span>}<span style={{ color: colorMarca[tono] }}>{texto}</span></React.Fragment>)}
+                              </div>
+                            )
+                          ) : marcas.map(([tono, texto], j) => <span key={j} style={{ marginLeft: 6 }}><Chip tone={tono}>{texto}</Chip></span>)}
+                        </td>
+                        {["front","back","match","bye"].map((k)=> (
+                          <td key={k} style={{ padding: pad, color: c[k] > 0 ? C.green : c[k] < 0 ? C.red : "#9aa69e" }}>{c[k] === 0 ? "·" : fmtTokSigned(c[k])}</td>
+                        ))}
+                        <td style={{ padding: pad, fontWeight: 700 }}>{fmtTokSigned(c.total)}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -3042,8 +3110,11 @@ function SugerenciaForm({ onEnviar }) {
    Ojo con el eje: en golf BAJAR de hándicap es mejorar, así que el eje va al
    revés — los hándicaps más bajos quedan ARRIBA. */
 function GraficoHcp({ hist }) {
+  const enCelular = useMedia("(max-width: 680px)");
   if (!hist || hist.length === 0) return null;
-  const W = 640, H = 190, mx = 34, my = 26;
+  // En el celular el dibujo es más angosto: si no, se achicaba entero hasta
+  // dejar la letra diminuta, y además había que deslizarlo de lado.
+  const W = enCelular ? 360 : 640, H = 190, mx = 34, my = 26;
   const vals = hist.map((h) => h.hcp);
   let min = Math.min(...vals), max = Math.max(...vals);
   if (min === max) { min -= 1; max += 1; }          // línea plana: aún así se ve
@@ -3056,7 +3127,7 @@ function GraficoHcp({ hist }) {
   const delta = ultimo - primero;
   const dia = (d) => String(d || "").slice(5).replace("-", "/");
   // con muchas fechas no caben todas las etiquetas: se muestran salteadas
-  const paso = Math.ceil(hist.length / 8);
+  const paso = Math.ceil(hist.length / (enCelular ? 5 : 8));
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 8, marginBottom: 6 }}>
@@ -3071,7 +3142,7 @@ function GraficoHcp({ hist }) {
         <div style={{ fontSize: 11.5, color: "#9aa69e" }}>más abajo en el gráfico = hándicap más alto</div>
       </div>
       <div style={{ overflowX: "auto" }}>
-        <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", minWidth: 320, height: "auto", display: "block" }} role="img"
+        <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", minWidth: enCelular ? 0 : 320, height: "auto", display: "block" }} role="img"
              aria-label={`Hándicap de ${primero} a ${ultimo} en ${hist.length} rondas`}>
           <path d={area} fill="rgba(45,106,79,.10)" />
           <path d={linea} fill="none" stroke={C.green} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
@@ -3159,6 +3230,7 @@ function ExplicaRecorrido({ recorrido, cancha, plegado = false, abierta, onAlter
 
 function PlayerView({ me, rounds, roundsStats, communities, players, courses: coursesProp, onSaveProfile, onChangePassword }) {
   const [openCardId, setOpenCardId] = useState(null);
+  const enCelular = useMedia("(max-width: 680px)");
   const [anioJuego, setAnioJuego] = useState("todas");   // "Mi juego": todas las temporadas, o un año
   const [plataCom, setPlataCom] = useState(null);        // "Mi plata": comunidad elegida (null = la principal)
   const [plataTemp, setPlataTemp] = useState(null);      // "Mi plata": temporada elegida (null = la actual)
@@ -3256,15 +3328,16 @@ function PlayerView({ me, rounds, roundsStats, communities, players, courses: co
     <div style={{ fontFamily: "'Fraunces'", fontWeight: 600, fontSize: 18, color: C.green, marginBottom: 10 }}>{children}</div>
   );
   const etiquetaDato = { fontSize: 11.5, fontWeight: 700, color: "#7a8780", textTransform: "uppercase" };
-  const colorPlata = (v) => (v >= 0 ? C.green : C.red);
   // Varios datos chicos en UNA tarjeta, en columnas parejas: cinco tarjetas
   // sueltas en dos columnas dejaban una sola colgando abajo.
-  const FilaDatos = ({ datos, columnas }) => (
-    <Card style={{ padding: "12px 14px", marginBottom: 12, display: "grid", gridTemplateColumns: `repeat(${columnas}, minmax(0,1fr))`, gap: "12px 10px" }}>
+  // `plantilla` reparte el ancho a mano: un número de fechas necesita menos
+  // lugar que una cifra en soles, que en un celular angosto no entraba.
+  const FilaDatos = ({ datos, columnas, plantilla }) => (
+    <Card style={{ padding: "12px 14px", marginBottom: 12, display: "grid", gridTemplateColumns: plantilla || `repeat(${columnas}, minmax(0,1fr))`, gap: "12px 10px" }}>
       {datos.map(([t, v, color]) => (
         <div key={t} style={{ minWidth: 0 }}>
           <div style={{ ...etiquetaDato, fontSize: 11 }}>{t}</div>
-          <div style={{ fontFamily: "'Fraunces'", fontWeight: 900, fontSize: 18, color: color || C.green, marginTop: 2, whiteSpace: "nowrap" }}>{v}</div>
+          <div style={{ fontFamily: "'Fraunces'", fontWeight: 900, fontSize: enCelular ? 16 : 18, color: color || C.green, marginTop: 2, whiteSpace: "nowrap" }}>{v}</div>
         </div>
       ))}
     </Card>
@@ -3383,7 +3456,7 @@ function PlayerView({ me, rounds, roundsStats, communities, players, courses: co
               </div>
             )}
           </Card>
-          <FilaDatos columnas={3} datos={[
+          <FilaDatos columnas={3} plantilla="minmax(0,.6fr) minmax(0,1fr) minmax(0,1fr)" datos={[
             ["Fechas", plata.fechas, C.ink],
             // El color sigue al signo: la "peor" fecha también puede haber sido ganadora.
             ["Mejor fecha", plata.mejor != null ? money(plata.mejor, cur) : "—", plata.mejor != null ? colorPlata(plata.mejor) : "#9aa69e"],
@@ -4817,6 +4890,7 @@ function MatchHoyoAHoyo({ m, nA, nB }) {
 
 function CommunityDetail({ community, rounds, roundsStats, players, communities, me, events, setEvents, courses, onUpdateCommunity, onSaveRound, onDeleteRound, onBack, onStartRound, initialEventId }) {
   const [tab, setTab] = useState(initialEventId ? "eventos" : "jugadores");
+  const enCelular = useMedia("(max-width: 680px)");
   const [openRound, setOpenRound] = useState(null);
   const [managingEventId, setManagingEventId] = useState(initialEventId || null);
   const [creatingEvent, setCreatingEvent] = useState(false);
@@ -5039,6 +5113,31 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
       {tab === "moneylist" && (
         list.length === 0 ? <Card style={{ padding: 22, color: "#7a8780" }}>Todavía no hay rondas jugadas en esta comunidad.</Card> : (
           <Card style={{ overflow: "hidden" }}>
+            {enCelular ? (
+              <>
+                <div style={cabeceraCel}><div>#</div><div>Jugador</div><div style={{ textAlign: "right" }}>Acumulado</div></div>
+                {list.map((p, i) => (
+                  <div key={p.id} style={filaCel(i)}>
+                    <div style={puestoCel(i === 0)}>{i + 1}</div>
+                    <div>
+                      <div style={{ fontWeight: 600, lineHeight: 1.35 }}>{p.name || resolveName(p.id, players)}</div>
+                      <Cifras items={[
+                        ["Jugó", `${p.rounds} ${p.rounds === 1 ? "fecha" : "fechas"}`],
+                        ["Mejor", Number.isFinite(p.best) ? money(p.best, cur) : "—", Number.isFinite(p.best) ? colorPlata(p.best) : "#9aa69e"],
+                        ["Peor", Number.isFinite(p.worst) ? money(p.worst, cur) : "—", Number.isFinite(p.worst) ? colorPlata(p.worst) : "#9aa69e"],
+                      ]} />
+                      {p.histFechas > 0 && (
+                        <div style={{ fontSize: 11, color: "#9aa69e", fontWeight: 500, marginTop: 2 }}>
+                          incluye {money(p.hist, cur)} de {p.histFechas} {p.histFechas === 1 ? "fecha previa" : "fechas previas"}
+                        </div>
+                      )}
+                    </div>
+                    <div style={montoCel(p.total)}>{money(p.total, cur)}</div>
+                  </div>
+                ))}
+              </>
+            ) : (
+            <>
             <div style={{ display: "grid", gridTemplateColumns: "26px 1.6fr .7fr 1fr 1fr 1fr", background: C.greenDeep, color: C.lime, fontWeight: 700, fontSize: 12.5, padding: "10px 14px" }}>
               <div>#</div><div>Jugador</div><div style={{ textAlign: "center" }}>Rdas</div><div style={{ textAlign: "right" }}>Mejor</div><div style={{ textAlign: "right" }}>Peor</div><div style={{ textAlign: "right" }}>Acumulado</div>
             </div>
@@ -5059,6 +5158,8 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
                 <div style={{ textAlign: "right", fontWeight: 800, fontFamily: "'Fraunces'", fontSize: 16, color: p.total >= 0 ? C.green : C.red }}>{money(p.total, cur)}</div>
               </div>
             ))}
+            </>
+            )}
             {histTemp.fechas > 0 && (
               <div style={{ padding: "10px 14px", borderTop: `1px solid ${C.line}`, fontSize: 12, color: "#7a8780", background: C.creamDk }}>
                 Las <b>{histTemp.fechas}</b> fechas anteriores a la app entran con su resultado en soles: no tienen tarjeta,
@@ -5096,6 +5197,28 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
                 {iAmAdmin && <Btn variant="ghost" onClick={() => setEditingRules(true)} style={{ marginLeft: "auto" }}>⚙️ Pesos</Btn>}
               </div>
               <Card style={{ overflow: "hidden" }}>
+                {enCelular ? (
+                  <>
+                    <div style={cabeceraCel}><div>#</div><div>Jugador</div><div style={{ textAlign: "right" }}>Puntos</div></div>
+                    {filas.map((p, i) => (
+                      <div key={p.id} style={filaCel(i)}>
+                        <div style={puestoCel(p[posKey] === 1)}>{p[posKey]}</div>
+                        <div>
+                          <div style={{ fontWeight: 600, lineHeight: 1.35 }}>{p.name || resolveName(p.id, players)}</div>
+                          <Cifras items={[
+                            ["Money list", money(p.ml, cur), colorPlata(p.ml)],
+                            ["Fechas", `${p.fechas}/${ranking.fechas} (${Math.round(p.pctPart * 100)}%)`],
+                          ]} />
+                          <div style={{ fontSize: 11.5, color: "#9aa69e", marginTop: 1 }}>
+                            ML {p.posMl}º · Part {p.posPart}º{p.histFechas > 0 ? ` · ${p.histFechas} previas` : ""}
+                          </div>
+                        </div>
+                        <div style={{ textAlign: "right", fontWeight: 800, fontFamily: "'Fraunces'", fontSize: 17, color: C.green, whiteSpace: "nowrap", lineHeight: 1.3 }}>{(p.score * 100).toFixed(1)}</div>
+                      </div>
+                    ))}
+                  </>
+                ) : (
+                <>
                 <div style={{ display: "grid", gridTemplateColumns: cols, background: C.greenDeep, color: C.lime, fontWeight: 700, fontSize: 12.5, padding: "10px 14px" }}>
                   <div>#</div><div>Jugador</div>
                   <div style={{ textAlign: "right" }}>Money list</div>
@@ -5119,6 +5242,8 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
                     <div style={{ textAlign: "right", fontWeight: 800, fontFamily: "'Fraunces'", fontSize: 17, color: C.green }}>{(p.score * 100).toFixed(1)}</div>
                   </div>
                 ))}
+                </>
+                )}
               </Card>
               <Card style={{ padding: 16, marginTop: 12, background: C.cream }}>
                 <div style={{ fontSize: 13, color: "#5c6b63", lineHeight: 1.65 }}>
@@ -5253,6 +5378,34 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
                 <div style={{ fontSize: 13, color: "#5c6b63" }}>🔒 Solo lo ven los administradores de {community.name}.</div>
                 <Btn variant="ghost" onClick={() => setEditingRules(true)}>⚙️ Conceptos</Btn>
               </Card>
+              {enCelular ? (
+                // En el celular, cada fecha en su bloque: lo ganado arriba a la
+                // derecha y lo de cada concepto debajo, con su nombre.
+                <Card style={{ overflow: "hidden" }}>
+                  {pozo.rows.map((r, i) => (
+                    <div key={r.id} style={{ padding: "11px 14px", borderTop: i ? `1px solid ${C.line}` : "none", background: i % 2 ? C.cream : C.paper }}>
+                      <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) auto", columnGap: 10, alignItems: "start" }}>
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: 13.5 }}>{r.name}</div>
+                          <div style={{ fontSize: 11.5, color: "#9aa69e" }}>{r.date} · {r.grupos} {r.grupos === 1 ? "grupo" : "grupos"}</div>
+                        </div>
+                        <div style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                          <div style={{ fontSize: 11, color: "#9aa69e", fontWeight: 700 }}>Ganado</div>
+                          <div style={{ fontWeight: 700, fontSize: 14 }}>{cur}{r.base.toFixed(2)}{r.historico && <span title="Fecha jugada antes de usar la app" style={{ color: C.gold, marginLeft: 4 }}>·</span>}</div>
+                        </div>
+                      </div>
+                      <Cifras items={pozo.concepts.map((c, j) => [`${c.name} ${c.pct}%`, `${cur}${r.amounts[j].toFixed(2)}`, C.green])} />
+                    </div>
+                  ))}
+                  <div style={{ padding: "13px 14px", borderTop: `2px solid ${C.green}`, background: C.creamDk }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) auto", columnGap: 10, alignItems: "baseline" }}>
+                      <div style={{ fontWeight: 800, color: C.green }}>Acumulado</div>
+                      <div style={{ textAlign: "right", fontWeight: 800, fontFamily: "'Fraunces'", whiteSpace: "nowrap" }}>{cur}{pozo.baseTotal.toFixed(2)}</div>
+                    </div>
+                    <Cifras tam={14} items={pozo.concepts.map((c, j) => [`${c.name} ${c.pct}%`, `${cur}${pozo.totals[j].toFixed(2)}`, C.green])} />
+                  </div>
+                </Card>
+              ) : (
               <Card style={{ overflowX: "auto" }}>
                 <div style={{ minWidth: 340 }}>
                   <div style={{ display: "grid", gridTemplateColumns: cols, background: C.greenDeep, color: C.lime, fontWeight: 700, fontSize: 12.5, padding: "10px 14px" }}>
@@ -5276,6 +5429,7 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
                   </div>
                 </div>
               </Card>
+              )}
               <div style={{ fontSize: 12.5, color: "#7a8780", marginTop: 10, lineHeight: 1.6 }}>
                 «Ganado» es la suma de lo que ganaron los ganadores de esa fecha; sobre ese monto se calcula cada concepto.
               </div>
@@ -5399,7 +5553,7 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
                     <span style={{ color: C.green, fontWeight: 700 }}>{isOpen ? "Ocultar ▲" : "Ver resultados ▼"}</span>
                   </div>
                   {isOpen && (
-                    <div style={{ padding: "0 16px 18px", borderTop: `1px solid ${C.line}` }}>
+                    <div style={{ padding: enCelular ? "0 10px 14px" : "0 16px 18px", borderTop: `1px solid ${C.line}` }}>
                       <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 14 }}>
                         <ShareRoundBtn round={r} communityName={community.name} currency={cur}
                           courseName={courses.find((x) => x.id === r.courseId)?.name} />
