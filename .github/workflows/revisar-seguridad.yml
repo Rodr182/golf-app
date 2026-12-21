@@ -1,0 +1,378 @@
+# Revisión de seguridad. Solo lectura: no cambia nada y no muestra datos de
+# nadie, solo cantidades y configuración (los registros de este repositorio
+# los puede leer cualquiera).
+#
+# Mira lo que podría dejar entrar a alguien o dejar salir datos:
+#   1. La base: qué tablas protege (RLS), con qué reglas, qué funciones se
+#      pueden llamar sin cuenta y si hay carpetas de archivos públicas.
+#   2. Las cuentas: si el registro está abierto, si se confirma el correo, el
+#      largo mínimo de la contraseña, el captcha y de dónde salen los correos.
+#   3. Qué puede hacer DE VERDAD alguien sin cuenta y una cuenta cualquiera. Lo
+#      prueba haciendo de cuenta que es esa persona, y cada prueba se deshace
+#      sola: termina con un error a propósito, así que la base no guarda nada.
+#   4. Qué datos personales viajan en las listas que lee cualquier cuenta.
+#   5. Las alertas de seguridad que calcula el propio Supabase.
+#   6. GitHub: si el repositorio es público y si quedan copias de los datos
+#      que cualquiera pueda descargar.
+#
+# Termina en ROJO si encuentra algo grave, para que no pase desapercibido.
+#
+# EL DETALLE NO SE PUBLICA mientras el repositorio sea público: sería dejarle a
+# cualquiera una lista de lo que está abierto. En ese caso el registro muestra
+# solo cuántos problemas hay, y el detalle sale CIFRADO para quien dio la llave
+# pública al lanzarlo (campo "llave"). Con el repositorio privado, sale todo.
+name: Revisión de seguridad
+
+on:
+  workflow_dispatch:
+    inputs:
+      llave:
+        description: "Opcional: llave pública (PEM en base64) para recibir el detalle cifrado"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  revisar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Revisar
+        env:
+          SB_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          SB_API="${SB_API:-https://api.supabase.com}"
+          GH_API="${GH_API:-https://api.github.com}"
+          [ -n "$SB_TOKEN" ] || { echo "ERROR: falta el secreto SUPABASE_TOKEN"; exit 1; }
+          api() { curl -sS -H "Authorization: Bearer $SB_TOKEN" -H "Content-Type: application/json" "$@"; }
+          gh_api() { curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GH_API/$1"; }
+          proyectos=$(api "$SB_API/v1/projects")
+          echo "$proyectos" | jq -e 'type == "array"' > /dev/null 2>&1 \
+            || { echo "ERROR: la API de Supabase no devolvió la lista de proyectos: $(echo "$proyectos" | head -c 200)"; exit 1; }
+          ref=$(echo "$proyectos" | jq -r '[.[] | select(.name | test("machetero|golf"; "i"))][0].id // .[0].id')
+          # Una consulta: devuelve las filas en JSON. Si falla lo dice y devuelve
+          # [] — una revisión que se cae a la mitad no revisa nada.
+          q() {
+            local intento resp
+            for intento in 1 2 3; do
+              resp=$(api -X POST "$SB_API/v1/projects/$ref/database/query" -d "$(jq -n --arg s "$1" '{query:$s}')")
+              if echo "$resp" | jq -e 'type == "array"' > /dev/null 2>&1; then printf '%s' "$resp"; return 0; fi
+              sleep $((intento * 3))
+            done
+            echo "   (no se pudo consultar: $(echo "$resp" | head -c 160))" >&2
+            printf '[]'; return 1
+          }
+          graves=0; avisos=0
+          grave() { echo "  ✗ GRAVE: $1"; graves=$((graves + 1)); }
+          aviso() { echo "  ⚠️  $1"; avisos=$((avisos + 1)); }
+          bien()  { echo "  ✓ $1"; }
+
+          # Todo el detalle va a un archivo; al final se decide qué se muestra.
+          informe=$(mktemp)
+          {
+          echo "== 1. EL PROYECTO =="
+          api "$SB_API/v1/projects/$ref" | jq '{estado: .status, region: .region, postgres: (.database.version // "?"), creado: .created_at}'
+
+          echo ""
+          echo "== 2. LAS TABLAS QUE PUBLICA LA API, Y SI TIENEN LLAVE (RLS) =="
+          # Solo el nombre de los esquemas: esa respuesta trae también la clave
+          # con la que se firman las sesiones, que no tiene que salir de ahí.
+          esquemas=$(api "$SB_API/v1/projects/$ref/postgrest" | jq -r '.db_schema // "public"' 2>/dev/null)
+          lista=$(echo "$esquemas" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -E '^[a-z_][a-z0-9_]*$' | sed "s/.*/'&'/" | paste -sd, -)
+          [ -n "$lista" ] || lista="'public'"
+          echo "  La API publica: $esquemas"
+          tablas=$(q "select n.nspname as esquema, c.relname as nombre,
+                             case when c.relkind in ('v','m') then 'vista' else 'tabla' end as tipo,
+                             c.relrowsecurity as protegida,
+                             coalesce((select bool_or(o = 'security_invoker=true') from unnest(c.reloptions) o), false) as vista_segura,
+                             (select count(*) from pg_policies p where p.schemaname = n.nspname and p.tablename = c.relname) as reglas,
+                             has_table_privilege('anon', c.oid, 'select') as anon_con_permiso
+                      from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                      where n.nspname in ($lista) and c.relkind in ('r','p','v','m','f')
+                      order by 1, 2;")
+          echo "$tablas" | jq -r '.[] | "  · \(.esquema).\(.nombre) (\(.tipo)) — llave: \(if .tipo == "vista" then (if .vista_segura then "sí (vista segura)" else "NO" end) else (if .protegida then "sí" else "NO" end) end) · reglas: \(.reglas)"'
+          n=$(echo "$tablas" | jq '[.[] | select(.tipo == "tabla" and (.protegida | not))] | length')
+          [ "$n" = "0" ] && bien "todas las tablas que publica la API tienen llave" \
+                         || grave "$n tabla(s) SIN llave: cualquiera, incluso sin cuenta, las puede leer y cambiar"
+          n=$(echo "$tablas" | jq '[.[] | select(.tipo == "vista" and (.vista_segura | not) and .anon_con_permiso)] | length')
+          [ "$n" = "0" ] || grave "$n vista(s) que se saltan la llave de las tablas"
+
+          echo ""
+          echo "== 3. LAS REGLAS: QUIÉN LEE Y QUIÉN GUARDA QUÉ =="
+          q "select tablename as tabla, policyname as regla, cmd as para, array_to_string(roles, ',') as a_quien,
+                    coalesce(qual, '-') as para_leer_o_tocar, coalesce(with_check, '-') as para_guardar
+             from pg_policies where schemaname in ($lista) order by 1, 3, 2;" \
+            | jq -r '.[] | "  · \(.tabla) · \(.para) · para: \(.a_quien) · «\(.regla)»\n      mira: \(.para_leer_o_tocar)\n      al guardar: \(.para_guardar)"'
+          n=$(q "select count(*) as n from pg_policies where schemaname in ($lista) and roles && array['anon','public']::name[];" | jq -r '.[0].n // 0')
+          [ "$n" = "0" ] && bien "ninguna regla vale para alguien sin cuenta" || aviso "$n regla(s) valen también para alguien sin cuenta"
+
+          echo ""
+          echo "== 4. FUNCIONES QUE LA API DEJA LLAMAR =="
+          funcs=$(q "select p.proname as funcion, p.prosecdef as con_poderes_del_dueno,
+                            has_function_privilege('anon', p.oid, 'execute') as sin_cuenta,
+                            has_function_privilege('authenticated', p.oid, 'execute') as con_cuenta,
+                            coalesce(array_to_string(p.proconfig, ' '), '') like '%search_path%' as camino_fijo
+                     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                     where n.nspname in ($lista) and p.prokind = 'f'
+                     order by 1;")
+          echo "$funcs" | jq -r '.[] | "  · \(.funcion) — sin cuenta: \(if .sin_cuenta then "SÍ" else "no" end) · con cuenta: \(if .con_cuenta then "sí" else "no" end)\(if .con_poderes_del_dueno then " · corre con los poderes del dueño" else "" end)"'
+          n=$(echo "$funcs" | jq '[.[] | select(.con_poderes_del_dueno and .sin_cuenta)] | length')
+          [ "$n" = "0" ] && bien "ninguna función con poderes del dueño se puede llamar sin cuenta" \
+                         || grave "$n función(es) con poderes del dueño que cualquiera puede llamar sin cuenta"
+          n=$(echo "$funcs" | jq '[.[] | select(.con_poderes_del_dueno and (.camino_fijo | not))] | length')
+          [ "$n" = "0" ] || aviso "$n función(es) con poderes del dueño sin search_path fijo"
+
+          echo ""
+          echo "== 5. CARPETAS DE ARCHIVOS (Storage) =="
+          buckets=$(q "select b.id as carpeta, b.public as publica,
+                              (select count(*) from storage.objects o where o.bucket_id = b.id) as archivos
+                       from storage.buckets b order by 1;")
+          if [ "$(echo "$buckets" | jq 'length')" = "0" ]; then bien "no hay carpetas de archivos"
+          else
+            echo "$buckets" | jq -r '.[] | "  · \(.carpeta) — pública: \(if .publica then "SÍ" else "no" end) · archivos: \(.archivos)"'
+            n=$(echo "$buckets" | jq '[.[] | select(.publica and .archivos > 0)] | length')
+            [ "$n" = "0" ] || aviso "$n carpeta(s) pública(s) con archivos: cualquiera con el enlace los ve"
+          fi
+
+          echo ""
+          echo "== 6. LAS CUENTAS (configuración de Supabase Auth) =="
+          auth=$(api "$SB_API/v1/projects/$ref/config/auth")
+          if echo "$auth" | jq -e 'type == "object" and has("disable_signup")' > /dev/null 2>&1; then
+            # Solo campos de configuración: nunca claves, ni el usuario o la
+            # contraseña del correo, ni la dirección del administrador.
+            echo "$auth" | jq '{
+              registro_abierto: (.disable_signup | not),
+              confirma_el_correo: (.mailer_autoconfirm | not),
+              cuentas_anonimas: .external_anonymous_users_enabled,
+              entrar_con_telefono: .external_phone_enabled,
+              otros_proveedores: [to_entries[] | select((.key | test("^external_[a-z0-9_]+_enabled$")) and .value == true) | .key | sub("^external_"; "") | sub("_enabled$"; "") | select(test("^(email|phone|anonymous_users)$") | not)],
+              largo_minimo_contrasena: .password_min_length,
+              exige_mezclar_caracteres: ((.password_required_characters // "") != ""),
+              rechaza_contrasenas_filtradas: .password_hibp_enabled,
+              captcha: (if .security_captcha_enabled then (.security_captcha_provider // true) else false end),
+              correo_propio_smtp: ((.smtp_host // "") != ""),
+              correos_por_hora: .rate_limit_email_sent,
+              doble_factor_disponible: .mfa_totp_enroll_enabled,
+              rota_las_sesiones: .refresh_token_rotation_enabled,
+              cambio_de_correo_confirma_ambos: .mailer_secure_email_change_enabled,
+              direccion_de_la_app: .site_url
+            }'
+            [ "$(echo "$auth" | jq -r '.mailer_autoconfirm')" = "true" ] \
+              && aviso "no se confirma el correo al crear la cuenta: se pueden crear cuentas con correos inventados o ajenos" \
+              || bien "se confirma el correo al crear la cuenta"
+            m=$(echo "$auth" | jq -r '.password_min_length // 6')
+            if [ "$m" -ge 8 ] 2>/dev/null; then bien "contraseña de al menos $m caracteres"
+            else aviso "la contraseña puede tener solo $m caracteres (lo recomendable es 8 o más)"; fi
+            [ "$(echo "$auth" | jq -r '.security_captcha_enabled')" = "true" ] && bien "captcha contra robots" \
+              || aviso "sin captcha: un programa puede crear cuentas o probar contraseñas en serie"
+            [ "$(echo "$auth" | jq -r '(.smtp_host // "") != ""')" = "true" ] && bien "los correos salen de un servicio propio" \
+              || aviso "los correos salen del servicio de prueba de Supabase: pocos por hora y a veces caen en spam"
+            [ "$(echo "$auth" | jq -r '.external_anonymous_users_enabled')" = "true" ] && aviso "están permitidas las cuentas anónimas"
+            [ "$(echo "$auth" | jq -r '.password_hibp_enabled')" = "true" ] && bien "rechaza contraseñas ya filtradas en internet" \
+              || aviso "no rechaza contraseñas ya filtradas en internet (eso viene con el plan Pro de Supabase)"
+          else
+            aviso "no se pudo leer la configuración de las cuentas: $(echo "$auth" | head -c 120)"
+          fi
+          echo "-- Cuántas cuentas hay (solo cantidades):"
+          q "select count(*) as cuentas,
+                    count(*) filter (where email_confirmed_at is null) as sin_correo_confirmado,
+                    count(*) filter (where last_sign_in_at is null) as nunca_entraron,
+                    count(*) filter (where created_at > now() - interval '30 days') as creadas_ultimos_30_dias,
+                    count(*) filter (where coalesce(is_anonymous, false)) as anonimas,
+                    (select count(distinct user_id) from auth.mfa_factors) as con_doble_factor
+             from auth.users;" | jq '.[0]'
+
+          echo ""
+          echo "== 7. LO QUE SE PUEDE HACER DE VERDAD (cada prueba se deshace sola) =="
+          # Se hace de cuenta que es esa persona y se intenta. El bloque termina
+          # SIEMPRE con un error a propósito: la base descarta todo lo que se
+          # hizo adentro, así que no se guarda nada. Lo que pasó se lee del
+          # mensaje de ese error.
+          intentar() {   # $1 = id de la persona ("" = alguien sin cuenta) · $2 = bloque que deja el resultado en r
+            local rol claims sql resp
+            if [ -n "$1" ]; then rol=authenticated; claims="{\"sub\":\"$1\",\"role\":\"authenticated\"}"
+            else rol=anon; claims='{"role":"anon"}'; fi
+            sql="do \$prueba\$
+                 declare r text := '';
+                 begin
+                   execute 'set local role $rol';
+                   perform set_config('request.jwt.claims', '$claims', true);
+                   $2
+                   raise exception 'RESULTADO %', r;
+                 end \$prueba\$;"
+            resp=$(api -X POST "$SB_API/v1/projects/$ref/database/query" -d "$(jq -n --arg s "$sql" '{query:$s}')")
+            echo "$resp" | grep -oE 'RESULTADO [a-z0-9_=;-]*' | head -1 | sed 's/^RESULTADO //'
+          }
+          # Cambia la fila y cuenta a cuántas llegó (0 = las reglas no la dejaron ver;
+          # "no" = las reglas la rechazaron al guardar).
+          cambiar() {  # $1 = clave · $2 = valor nuevo (SQL que puede usar k.value)
+            printf '%s' "declare n int := 0; begin
+                 update public.collections k set value = ($2) where k.key = '$1';
+                 get diagnostics n = row_count; r := r || 'cambia=' || n || ';';
+               exception when others then r := r || 'cambia=no;'; end;"
+          }
+          vale() { echo "$1" | tr ';' '\n' | sed -n "s/^$2=//p" | head -1; }
+          # Qué dejó hacer un cambio: 1 = lo dejó (problema); 0 o no = no lo dejó.
+          juzgar() {  # $1 = resultado · $2 = grave|aviso · $3 = si lo dejó · $4 = si no lo dejó
+            case "$1" in
+              1) "$2" "$3" ;;
+              0|no) bien "$4" ;;
+              *) echo "  · sin probar: ${4#no }" ;;
+            esac
+          }
+
+          # Si la tabla tuviera disparadores, un cambio podría hacer algo fuera de
+          # la base (mandar un aviso, llamar a otro servicio) que deshacer la
+          # prueba no deshace. En ese caso no se prueba nada que escriba.
+          disparadores=$(q "select count(*) as n from pg_trigger where tgrelid = 'public.collections'::regclass and not tgisinternal;" | jq -r '.[0].n // "?"')
+          if [ "$disparadores" != "0" ]; then
+            aviso "la tabla tiene disparadores ($disparadores): no se prueban cambios, solo lecturas"
+            cambiar() { printf '%s' "r := r || 'cambia=sinprobar;';"; }
+          fi
+
+          sinCuenta=$(intentar "" "r := 'lee=' || (select count(*) from public.collections) || ';'; $(cambiar gb_comm_v2 'k.value')")
+          if [ -z "$sinCuenta" ]; then aviso "no se pudo probar qué hace alguien sin cuenta"
+          else
+            [ "$(vale "$sinCuenta" lee)" = "0" ] && bien "sin cuenta no se lee nada" || grave "sin cuenta se leen $(vale "$sinCuenta" lee) filas"
+            juzgar "$(vale "$sinCuenta" cambia)" grave "sin cuenta se puede guardar" "sin cuenta no se puede guardar nada"
+          fi
+
+          # Una cuenta cualquiera que NO es de la comunidad con más datos, y otra que sí.
+          gente=$(q "with com as (select c->>'id' as cid, c from public.collections k, jsonb_array_elements(k.value) c where k.key = 'gb_comm_v2'),
+                          datos as (select split_part(key, ':', 2) as cid, length(value::text) as peso from public.collections
+                                    where key like 'gb_rounds_v2:%' and split_part(key, ':', 2) <> 'libre'),
+                          adentro as (select com.cid, u.id::text as uid from com, auth.users u
+                                      where coalesce(com.c->'members','[]'::jsonb) ? u.id::text or com.c->>'admin' = u.id::text
+                                         or coalesce(com.c->'admins','[]'::jsonb) ? u.id::text)
+                     select d.cid,
+                            (select u.id::text from auth.users u where not exists (select 1 from adentro a where a.cid = d.cid and a.uid = u.id::text)
+                              order by u.created_at desc limit 1) as afuera,
+                            (select a.uid from adentro a where a.cid = d.cid limit 1) as socio
+                     from datos d order by d.peso desc limit 1;")
+          cid=$(echo "$gente" | jq -r '.[0].cid // empty'); afuera=$(echo "$gente" | jq -r '.[0].afuera // empty'); socio=$(echo "$gente" | jq -r '.[0].socio // empty')
+          if ! [[ "$cid" =~ ^[A-Za-z0-9_-]+$ && "$afuera" =~ ^[0-9a-f-]{36}$ && "$socio" =~ ^[0-9a-f-]{36}$ ]]; then
+            aviso "no encontré una cuenta de afuera y una de adentro para probar"
+          else
+            echo "-- Una cuenta cualquiera, que no es de la comunidad con más datos:"
+            unirse="coalesce((select jsonb_agg(case when c->>'id' = '$cid' then jsonb_set(c, '{members}', coalesce(c->'members','[]'::jsonb) || to_jsonb('$afuera'::text)) else c end) from jsonb_array_elements(k.value) c), k.value)"
+            r=$(intentar "$afuera" "r := 'antes=' || (select count(*) from public.collections where key = 'gb_rounds_v2:$cid') || ';';
+                                    $(cambiar gb_comm_v2 "$unirse")
+                                    r := r || 'despues=' || (select count(*) from public.collections where key = 'gb_rounds_v2:$cid') || ';';")
+            if [ -z "$r" ]; then aviso "no se pudo probar si una cuenta de afuera se puede meter a una comunidad"
+            else
+              [ "$(vale "$r" antes)" = "0" ] && bien "no lee las fechas ni la plata de esa comunidad" || grave "lee las fechas de una comunidad ajena"
+              if [ "$(vale "$r" cambia)" = "1" ] && [ "$(vale "$r" despues)" != "0" ]; then
+                grave "pero se puede agregar SOLA como miembro de esa comunidad, y desde ese momento lee y cambia sus fechas y su plata"
+              else
+                juzgar "$(vale "$r" cambia)" grave "puede cambiar la lista de comunidades a su gusto" "no puede agregarse sola a una comunidad"
+              fi
+            fi
+            otro="coalesce((select jsonb_agg(case when p->>'id' = '$socio' then jsonb_set(p, '{name}', '\"PRUEBA\"') else p end) from jsonb_array_elements(k.value) p), k.value)"
+            propio="coalesce((select jsonb_agg(case when p->>'id' = '$afuera' then jsonb_set(p, '{plan}', '\"pro\"') else p end) from jsonb_array_elements(k.value) p), k.value)"
+            r=$(intentar "$afuera" "$(cambiar gb_players_v2 "$otro")")
+            juzgar "$(vale "$r" cambia)" grave "puede cambiar la ficha de otra persona (nombre, hándicap, lo que sea)" "no puede cambiar la ficha de otra persona"
+            r=$(intentar "$afuera" "$(cambiar gb_players_v2 "$propio")")
+            juzgar "$(vale "$r" cambia)" aviso "puede ponerse Pro sola, sin pagar (hoy da igual porque Pro no se cobra; antes de cobrar hay que cerrarlo)" "no puede ponerse Pro sola"
+            r=$(intentar "$afuera" "$(cambiar gb_courses_v2 "'[]'::jsonb")")
+            juzgar "$(vale "$r" cambia)" aviso "puede cambiar o vaciar el catálogo de canchas" "no puede tocar el catálogo de canchas"
+            r=$(intentar "$afuera" "$(cambiar gb_epoch "to_jsonb(0)")")
+            juzgar "$(vale "$r" cambia)" aviso "puede cambiar el número de época, que obliga a todos a recargar y frena el guardado" "no puede tocar el número de época"
+          fi
+          echo "  (Nada de esto quedó guardado: cada prueba terminó con un error a propósito.)"
+
+          echo ""
+          echo "== 8. DATOS PERSONALES EN LAS LISTAS QUE LEE CUALQUIER CUENTA =="
+          fichas=$(q "select count(*) as fichas,
+                             count(*) filter (where coalesce(p->>'email','') <> '') as con_correo,
+                             count(*) filter (where coalesce(p->>'birth','') <> '') as con_fecha_de_nacimiento,
+                             count(*) filter (where p->>'plan' = 'pro') as marcadas_pro
+                      from public.collections k, jsonb_array_elements(k.value) p
+                      where k.key = 'gb_players_v2' and jsonb_typeof(k.value) = 'array';")
+          echo "$fichas" | jq '.[0]'
+          [ "$(echo "$fichas" | jq -r '.[0].con_correo // 0')" = "0" ] && bien "la lista de jugadores no lleva correos" || grave "la lista de jugadores lleva correos, y la lee cualquier cuenta"
+          n=$(echo "$fichas" | jq -r '.[0].con_fecha_de_nacimiento // 0')
+          [ "$n" = "0" ] || aviso "la fecha de nacimiento de $n persona(s) la puede leer cualquier cuenta"
+
+          echo ""
+          echo "== 9. LAS ALERTAS DE SEGURIDAD DE SUPABASE =="
+          adv=$(api "$SB_API/v1/projects/$ref/advisors/security")
+          if echo "$adv" | jq -e '.lints | type == "array"' > /dev/null 2>&1; then
+            echo "$adv" | jq -r '.lints[] | "  · [\(.level)] \(.title)\(if .detail then " — " + (.detail | tostring | .[0:160]) else "" end)"'
+            ne=$(echo "$adv" | jq '[.lints[] | select(.level == "ERROR")] | length')
+            nw=$(echo "$adv" | jq '[.lints[] | select(.level == "WARN")] | length')
+            [ "$ne" = "0" ] || { graves=$((graves + ne)); echo "  ✗ $ne alerta(s) de nivel ERROR"; }
+            avisos=$((avisos + nw))
+            [ "$(echo "$adv" | jq '.lints | length')" = "0" ] && bien "Supabase no marca ninguna alerta"
+          else
+            echo "  (Supabase no entregó sus alertas: $(echo "$adv" | head -c 120))"
+          fi
+
+          echo ""
+          echo "== 10. LAS COPIAS PRIVADAS =="
+          priv=$(q "select count(*) > 0 as existe,
+                           bool_or(has_schema_privilege('anon', n.oid, 'usage') or has_schema_privilege('authenticated', n.oid, 'usage')) as la_app_entra
+                    from pg_namespace n where n.nspname = 'respaldo';")
+          if [ "$(echo "$priv" | jq -r '.[0].existe')" != "true" ]; then aviso "todavía no hay copias privadas (esquema respaldo)"
+          else
+            if [ "$(echo "$priv" | jq -r '.[0].la_app_entra')" = "true" ] || echo "$esquemas" | grep -qw respaldo; then
+              grave "las copias privadas se pueden leer desde la app"
+            else bien "las copias están en un lugar al que la app no llega"; fi
+            q "select count(*) as copias, max(creada) as ultima, min(creada) as primera,
+                      pg_size_pretty(pg_total_relation_size('respaldo.copias')) as ocupan from respaldo.copias;" | jq '.[0]'
+          fi
+          # El plan gratis de Supabase deja 500 MB para toda la base.
+          q "select pg_size_pretty(pg_database_size(current_database())) as toda_la_base_ocupa;" | jq -r '"  · toda la base ocupa \(.[0].toda_la_base_ocupa) (el plan gratis deja 500 MB)"'
+
+          echo ""
+          echo "== 11. GITHUB =="
+          repo=$(gh_api "repos/$REPO")
+          publico=$(echo "$repo" | jq -r '.private == false')
+          [ "$publico" = "true" ] && aviso "el repositorio es PÚBLICO: el código, los registros de cada corrida y sus archivos los ve cualquiera" \
+                                  || bien "el repositorio es privado"
+          n=$(gh_api "repos/$REPO/actions/artifacts?name=copia-datos&per_page=100" | jq '[.artifacts[]? | select(.expired | not)] | length')
+          if [ "$publico" = "true" ] && [ "${n:-0}" != "0" ]; then
+            grave "$n copia(s) de los datos (correos, nombres, fechas de nacimiento y la plata) las puede descargar cualquiera con cuenta de GitHub"
+          else bien "no hay copias de los datos sin cifrar a la vista"; fi
+
+          echo ""
+          echo "== 12. OTROS =="
+          q "select tgname as disparador from pg_trigger where tgrelid = 'public.collections'::regclass and not tgisinternal;" \
+            | jq -r 'if length == 0 then "  · sin disparadores en collections" else .[] | "  · disparador en collections: \(.disparador)" end'
+          q "select string_agg(extname || ' ' || extversion, ', ' order by extname) as e from pg_extension;" | jq -r '"  · extensiones: \(.[0].e)"'
+
+          } > "$informe" 2>&1
+
+          # La llave se lee del aviso que lanzó la corrida (no de "env:", que
+          # GitHub copia al principio del registro).
+          privado=$(jq -r '.repository.private // false' "${GITHUB_EVENT_PATH:-/dev/null}" 2>/dev/null || echo false)
+          llave=$(jq -r '.inputs.llave // ""' "${GITHUB_EVENT_PATH:-/dev/null}" 2>/dev/null || true)
+          if [ "$privado" = "true" ]; then
+            cat "$informe"
+          elif [ -n "$llave" ] && echo "$llave" | base64 -d > llave.pem 2>/dev/null \
+               && openssl pkey -pubin -in llave.pem -noout 2>/dev/null; then
+            # Cifrado híbrido: una clave al azar cifra el informe, y la llave
+            # pública cifra esa clave. Solo la llave privada abre las dos.
+            openssl rand -hex 32 > clave.txt
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in "$informe" -out informe.enc -pass file:clave.txt
+            openssl pkeyutl -encrypt -pubin -inkey llave.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 \
+              -in clave.txt -out clave.enc
+            rm -f clave.txt
+            echo "El repositorio es público: el detalle va cifrado y solo lo abre quien tiene la llave privada."
+            echo "-----CLAVE-----"; base64 -w 76 clave.enc; echo "-----FIN CLAVE-----"
+            echo "-----INFORME-----"; base64 -w 76 informe.enc; echo "-----FIN INFORME-----"
+          else
+            echo "El repositorio es público: el detalle de esta revisión no se muestra en el registro."
+            echo "(Para verlo, lanzar con una llave pública en el campo «llave», o con el repositorio privado.)"
+          fi
+          rm -f "$informe"
+
+          echo ""
+          echo "== RESUMEN =="
+          echo "  graves: $graves · avisos: $avisos"
+          [ "$graves" = "0" ] || { echo "Hay problemas graves."; exit 1; }

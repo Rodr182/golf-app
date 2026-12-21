@@ -1,13 +1,35 @@
-# Copia de seguridad de los datos de la app (solo lectura).
-# Se ejecuta sola todos los domingos y también se puede lanzar a mano.
-# El resultado queda como "artifact" descargable del propio run, 90 días.
+# Copia de seguridad de los datos de la app.
 #
-# Para RESTAURAR: descarga el .json del run, ábrelo, y en el SQL Editor de
-# Supabase ejecuta, por cada colección que quieras devolver:
+# DÓNDE QUEDA: dentro de la propia base de Supabase, en un lugar privado (el
+# esquema "respaldo") al que la app no llega: la API no lo publica, ni con
+# cuenta ni sin ella. Solo se lee con la llave del dueño (estos flujos o el
+# panel de Supabase).
+#
+# ANTES quedaba como archivo descargable de cada corrida. Como el repositorio
+# es público, cualquiera con una cuenta de GitHub podía bajarse los datos de
+# todos: correos, nombres, fechas de nacimiento y la plata de las comunidades.
+# Las copias viejas las pasa a este mismo lugar el flujo "Proteger copias viejas".
+#
+# FUERA DE SUPABASE (opcional): si existe el secreto CLAVE_COPIA, además se
+# guarda una copia CIFRADA con esa clave como archivo de la corrida, por si
+# algún día se perdiera el proyecto entero. Sin la clave ese archivo no sirve de
+# nada. Para abrirlo:
+#   openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in copia-AAAA-MM-DD.json.enc -out copia.json
+#
+# CUÁNDO: todos los días a la 01:00 de Lima. Quedan las de los últimos 35 días,
+# y las de los domingos por 6 meses.
+#
+# Para RESTAURAR una colección, en el SQL Editor de Supabase:
+#   -- las copias que hay
+#   select id, creada, origen, jsonb_array_length(colecciones) as colecciones
+#   from respaldo.copias order by creada desc;
+#   -- devolver una colección desde la copia N (aquí, la de comunidades)
 #   insert into public.collections (key, value, updated_at)
-#   values ('gb_rounds_v2', '<pega aquí el value>'::jsonb, now())
+#   select x->>'key', x->'value', now()
+#   from respaldo.copias c, jsonb_array_elements(c.colecciones) x
+#   where c.id = N and x->>'key' = 'gb_comm_v2'
 #   on conflict (key) do update set value = excluded.value, updated_at = now();
-# Después sube la época para que los celulares abiertos se recarguen:
+#   -- y subir la época, para que los celulares abiertos se recarguen
 #   insert into public.collections (key, value, updated_at)
 #   values ('gb_epoch', to_jsonb(extract(epoch from now())::bigint), now())
 #   on conflict (key) do update set value = excluded.value, updated_at = now();
@@ -15,7 +37,7 @@ name: Copia de seguridad
 
 on:
   schedule:
-    - cron: "0 6 * * 0"   # domingos 06:00 UTC (01:00 en Lima)
+    - cron: "0 6 * * *"   # todos los días 06:00 UTC (01:00 en Lima)
   workflow_dispatch:
 
 permissions:
@@ -25,17 +47,19 @@ jobs:
   backup:
     runs-on: ubuntu-latest
     steps:
-      - name: Exportar colecciones
+      - name: Guardar la copia
         env:
           SB_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
+          CLAVE_COPIA: ${{ secrets.CLAVE_COPIA }}
         run: |
           set -euo pipefail
+          SB_API="${SB_API:-https://api.supabase.com}"
           [ -n "$SB_TOKEN" ] || { echo "ERROR: falta el secreto SUPABASE_TOKEN"; exit 1; }
           api() { curl -sS -H "Authorization: Bearer $SB_TOKEN" -H "Content-Type: application/json" "$@"; }
           # Si el token caducó o le quitaron permisos, la API contesta un error en
           # vez de la lista de proyectos. Sin esta comprobación el flujo reventaba
           # con un error de jq que no explicaba nada.
-          proyectos=$(api https://api.supabase.com/v1/projects)
+          proyectos=$(api "$SB_API/v1/projects")
           if ! echo "$proyectos" | jq -e 'type == "array"' > /dev/null 2>&1; then
             echo "ERROR: la API de Supabase no devolvió la lista de proyectos."
             echo "Respuesta: $(echo "$proyectos" | head -c 300)"
@@ -46,49 +70,95 @@ jobs:
           ref=$(echo "$proyectos" | jq -r '[.[] | select(.name | test("machetero|golf"; "i"))][0].id // .[0].id')
           # Con reintentos: el 11 de octubre la copia se perdió por un solo
           # "connection timeout" al despertar la base. Un tropiezo de un
-          # segundo no puede costar el respaldo de la semana.
+          # segundo no puede costar el respaldo.
           q() {
             local intento resp
             for intento in 1 2 3; do
-              resp=$(api -X POST "https://api.supabase.com/v1/projects/$ref/database/query" -d "$(jq -n --arg s "$1" '{query:$s}')")
+              resp=$(api -X POST "$SB_API/v1/projects/$ref/database/query" -d "$(jq -n --arg s "$1" '{query:$s}')")
               if echo "$resp" | jq -e 'type == "array"' > /dev/null 2>&1; then
                 printf '%s' "$resp"; return 0
               fi
               echo "   (intento $intento falló: $(echo "$resp" | head -c 150))" >&2
               sleep $((intento * 5))
             done
-            printf '%s' "$resp"; return 0
+            echo "ERROR: la base no respondió: $(echo "$resp" | head -c 300)" >&2
+            return 1
           }
 
-          mkdir -p copia
-          fecha=$(date -u +%Y-%m-%d)
-          q "select key, value, updated_at from public.collections order by key;" > "copia/collections-$fecha.json"
+          # El lugar privado. Repetirlo no cambia nada.
+          q "create schema if not exists respaldo;
+             revoke all on schema respaldo from public, anon, authenticated;
+             create table if not exists respaldo.copias (
+               id bigserial primary key,
+               creada timestamptz not null default now(),
+               origen text not null,
+               colecciones jsonb not null,
+               cuentas jsonb not null default '[]'::jsonb
+             );
+             revoke all on all tables in schema respaldo from public, anon, authenticated;
+             revoke all on all sequences in schema respaldo from public, anon, authenticated;
+             alter table respaldo.copias enable row level security;
+             comment on table respaldo.copias is 'Copias de seguridad de GolfBuddy. Privado: la API no publica este esquema.';" > /dev/null
 
-          # Verificación: el archivo debe traer datos, no un error de la API
-          if ! jq -e 'type=="array" and length>0' "copia/collections-$fecha.json" >/dev/null; then
-            echo "ERROR: la copia salió vacía o con error:"; head -c 500 "copia/collections-$fecha.json"; exit 1
-          fi
-          echo "Colecciones respaldadas:"
-          jq -r '.[] | "  \(.key)\t\(.value | if type=="array" then length else 1 end) elemento(s)"' "copia/collections-$fecha.json"
-
+          # La copia, en UNA sola instrucción: los datos y las cuentas salen del
+          # mismo instante, y en la misma se cuenta lo que hay en la base para
+          # comprobar que no faltó nada.
           # Las cuentas: se guarda QUIÉN tiene cuenta, no solo cuántas. Si el
           # proyecto se perdiera, con esto se sabe a quién hay que volver a dar
-          # de alta y con qué correo — sin eso habría que preguntarle a cada uno.
-          # La contraseña NO se guarda: en la base solo hay un resumen
-          # irreversible, y además no tendría por qué salir de ahí. Al restaurar,
-          # cada uno entra con "olvidé mi contraseña".
-          q "select id, email, created_at, last_sign_in_at,
-                    raw_user_meta_data - 'hcp' as datos_del_perfil
-             from auth.users order by created_at;" > "copia/cuentas-$fecha.json"
-          echo "Cuentas respaldadas: $(jq 'length' "copia/cuentas-$fecha.json")"
-          jq -e 'type=="array" and length>0' "copia/cuentas-$fecha.json" >/dev/null \
-            || { echo "ERROR: el respaldo de cuentas salió vacío o con error:"; head -c 300 "copia/cuentas-$fecha.json"; exit 1; }
+          # de alta y con qué correo. La contraseña NO se guarda: en la base solo
+          # hay un resumen irreversible. Al restaurar, cada uno entra con
+          # "olvidé mi contraseña".
+          nueva=$(q "with nueva as (
+                       insert into respaldo.copias (origen, colecciones, cuentas)
+                       select 'diaria',
+                              (select coalesce(jsonb_agg(jsonb_build_object('key', key, 'value', value, 'updated_at', updated_at) order by key), '[]'::jsonb)
+                                 from public.collections),
+                              (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'email', email, 'created_at', created_at,
+                                                                            'last_sign_in_at', last_sign_in_at,
+                                                                            'datos_del_perfil', raw_user_meta_data - 'hcp') order by created_at), '[]'::jsonb)
+                                 from auth.users)
+                       returning id, colecciones, cuentas)
+                     select id, jsonb_array_length(colecciones) as colecciones, jsonb_array_length(cuentas) as cuentas,
+                            (select count(*) from public.collections) as colecciones_en_la_base,
+                            (select count(*) from auth.users) as cuentas_en_la_base
+                     from nueva;")
+          echo "$nueva" | jq '.[0]'
+          id=$(echo "$nueva" | jq -r '.[0].id // empty')
+          [[ "$id" =~ ^[0-9]+$ ]] || { echo "ERROR: la copia no se guardó"; exit 1; }
+          echo "$nueva" | jq -e '.[0] | .colecciones > 0 and .cuentas > 0
+                                  and .colecciones == .colecciones_en_la_base and .cuentas == .cuentas_en_la_base' > /dev/null \
+            || { echo "ERROR: la copia no trae todo lo que hay en la base"; exit 1; }
+          echo "Copia $id guardada en privado: $(echo "$nueva" | jq -r '.[0] | "\(.colecciones) colecciones y \(.cuentas) cuentas"')."
 
-      - name: Guardar la copia
+          # Las de más de 35 días se van, salvo las del domingo, que quedan 6 meses.
+          q "delete from respaldo.copias
+             where creada < now() - interval '180 days'
+                or (origen = 'diaria' and creada < now() - interval '35 days'
+                    and extract(isodow from creada at time zone 'America/Lima') <> 7);" > /dev/null
+          q "select count(*) as copias_guardadas, min(creada) as la_mas_vieja,
+                    pg_size_pretty(pg_total_relation_size('respaldo.copias')) as ocupan
+             from respaldo.copias;" | jq '.[0]'
+
+          # Fuera de Supabase, solo cifrada.
+          if [ -n "${CLAVE_COPIA:-}" ]; then
+            mkdir -p cifrada
+            q "select colecciones, cuentas from respaldo.copias where id = $id;" > copia.json
+            jq -e 'type == "array" and length == 1' copia.json > /dev/null || { echo "ERROR: no se pudo bajar la copia para cifrarla"; exit 1; }
+            openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in copia.json \
+              -out "cifrada/copia-$(date -u +%Y-%m-%d).json.enc" -pass env:CLAVE_COPIA
+            rm -f copia.json
+            echo "HAY_CIFRADA=si" >> "$GITHUB_ENV"
+            echo "Además, una copia cifrada queda como archivo de esta corrida."
+          else
+            echo "(Sin el secreto CLAVE_COPIA no se guarda una copia fuera de Supabase.)"
+          fi
+
+      - name: Guardar la copia cifrada
+        if: env.HAY_CIFRADA == 'si'
         uses: actions/upload-artifact@v4
         with:
-          name: copia-datos
-          path: copia/
+          name: copia-cifrada
+          path: cifrada/
           retention-days: 90
 
       # La copia falló en silencio durante cinco domingos seguidos: el aviso por
@@ -111,7 +181,7 @@ jobs:
               "GitHub → Settings → Secrets and variables → Actions → SUPABASE_TOKEN.",
               "",
               "Mientras tanto NO hay copia nueva de los datos. Los datos de la app",
-              "siguen en Supabase: lo que falta es el respaldo semanal.",
+              "siguen en Supabase: lo que falta es el respaldo.",
               "",
               "Cierra este aviso cuando la copia vuelva a salir bien.",
             ].join("\n");

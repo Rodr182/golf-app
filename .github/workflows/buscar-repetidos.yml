@@ -52,7 +52,8 @@ jobs:
             select p->>'id' as id,
                    lower(trim(regexp_replace(coalesce(p->>'name','') || ' ' || coalesce(p->>'last',''), '\\s+', ' ', 'g'))) as nombre,
                    trim(coalesce(p->>'name','') || ' ' || coalesce(p->>'last','')) as nombre_visible,
-                   p->>'email' as email
+                   -- Recortado: los registros son públicos (jo***@gmail.com).
+                   regexp_replace(p->>'email', '^([^@]{0,2})[^@]*@', '\\1***@') as email
             from public.collections c0, jsonb_array_elements(c0.value) p where c0.key='gb_players_v2'
           ),
           -- Las fechas viven en una fila por comunidad (y una por ronda casual);

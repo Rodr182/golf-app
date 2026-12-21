@@ -171,10 +171,28 @@ que uno desactualizado resucite lo eliminado.
 
 ## Copias de seguridad
 
-La acción `Copia de seguridad` corre sola los domingos y también a mano. Deja
-un archivo descargable con todas las colecciones (90 días de retención). Las
-instrucciones para restaurar están al inicio de
-`.github/workflows/backup.yml`.
+La acción `Copia de seguridad` corre sola todos los días (01:00 de Lima) y
+también a mano. Guarda todas las colecciones y la lista de cuentas en un lugar
+privado de la propia base (el esquema `respaldo`), al que la app no llega: la
+API no lo publica, ni con cuenta ni sin ella. Quedan las de los últimos 35 días
+y las de los domingos por 6 meses. Si existe el secreto `CLAVE_COPIA`, además
+deja una copia **cifrada** como archivo de la corrida, por si algún día se
+perdiera el proyecto entero. Las instrucciones para restaurar están al inicio
+de `.github/workflows/backup.yml`.
+
+Hasta diciembre de 2026 la copia quedaba como archivo descargable de cada
+corrida, y en un repositorio público eso lo puede bajar cualquiera con una
+cuenta de GitHub. `Proteger copias viejas` pasa esas copias al lugar privado y,
+solo si quedaron idénticas, borra los archivos.
+
+## Revisión de seguridad
+
+La acción `Revisión de seguridad` (solo lectura) revisa la configuración de la
+base y de las cuentas, prueba qué puede hacer alguien sin cuenta y una cuenta
+cualquiera —cada prueba se deshace sola, no guarda nada— y mira si quedan datos
+a la vista en GitHub. Mientras el repositorio sea público, el registro muestra
+solo el resumen: el detalle sale cifrado para quien da su llave pública al
+lanzarla.
 
 ## Compartir resultados por WhatsApp
 

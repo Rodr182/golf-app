@@ -1,0 +1,165 @@
+# Pone a salvo las copias de seguridad que quedaron a la vista.
+#
+# Hasta el 21 de diciembre de 2026, la copia semanal quedaba como archivo
+# descargable de cada corrida ("copia-datos"). El repositorio es público, así
+# que cualquiera con una cuenta de GitHub podía bajarlas: correos, nombres,
+# fechas de nacimiento y la plata de las comunidades.
+#
+# Este flujo las pasa al lugar privado de la base (respaldo.copias, donde ahora
+# se guarda la copia diaria) y, solo en modo BORRAR, elimina los archivos
+# públicos. Los datos nunca pasan por los registros: se bajan, se suben a la
+# base y se comparan dentro de la corrida.
+#
+# MODOS:
+#   mirar   — por defecto. Lista los archivos y si ya están guardados en privado.
+#   GUARDAR — pasa a la base los que falten. No borra nada.
+#   BORRAR  — borra los archivos públicos, pero SOLO los que ya están en la base
+#             idénticos: se vuelve a bajar cada uno y se compara su huella con la
+#             de lo guardado. Si uno no cuadra, ese no se borra.
+name: Proteger copias viejas
+
+on:
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: "mirar · GUARDAR · BORRAR"
+        required: true
+        default: "mirar"
+        type: choice
+        options: [mirar, GUARDAR, BORRAR]
+
+permissions:
+  actions: write   # para bajar y borrar los archivos de las corridas
+
+jobs:
+  proteger:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Proteger
+        env:
+          SB_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          MODO: ${{ inputs.modo }}
+        run: |
+          set -euo pipefail
+          SB_API="${SB_API:-https://api.supabase.com}"
+          GH_API="${GH_API:-https://api.github.com}"
+          [ -n "$SB_TOKEN" ] || { echo "ERROR: falta el secreto SUPABASE_TOKEN"; exit 1; }
+          case "$MODO" in mirar|GUARDAR|BORRAR) ;; *) echo "ERROR: modo desconocido"; exit 1;; esac
+          api() { curl -sS -H "Authorization: Bearer $SB_TOKEN" -H "Content-Type: application/json" "$@"; }
+          proyectos=$(api "$SB_API/v1/projects")
+          echo "$proyectos" | jq -e 'type == "array"' > /dev/null 2>&1 \
+            || { echo "ERROR: la API de Supabase no devolvió la lista de proyectos: $(echo "$proyectos" | head -c 200)"; exit 1; }
+          ref=$(echo "$proyectos" | jq -r '[.[] | select(.name | test("machetero|golf"; "i"))][0].id // .[0].id')
+          trabajo=$(mktemp -d)
+          # La consulta va en un archivo: una copia pesa cientos de KB, más de lo
+          # que cabe en un argumento de la línea de comandos.
+          qf() {
+            local resp
+            jq -n --rawfile s "$1" '{query:$s}' > "$trabajo/cuerpo.json"
+            resp=$(api -X POST "$SB_API/v1/projects/$ref/database/query" --data-binary @"$trabajo/cuerpo.json")
+            if ! echo "$resp" | jq -e 'type == "array"' > /dev/null 2>&1; then
+              echo "   la base contestó un error: $(echo "$resp" | head -c 200)" >&2; return 1
+            fi
+            printf '%s' "$resp"
+          }
+          q() { printf '%s' "$1" > "$trabajo/consulta.sql"; qf "$trabajo/consulta.sql"; }
+          huella() { jq -S -c . "$1" | sha256sum | cut -d' ' -f1; }
+
+          # El lugar privado (lo mismo que crea la copia diaria; repetirlo no cambia nada).
+          q "create schema if not exists respaldo;
+             revoke all on schema respaldo from public, anon, authenticated;
+             create table if not exists respaldo.copias (
+               id bigserial primary key,
+               creada timestamptz not null default now(),
+               origen text not null,
+               colecciones jsonb not null,
+               cuentas jsonb not null default '[]'::jsonb
+             );
+             revoke all on all tables in schema respaldo from public, anon, authenticated;
+             revoke all on all sequences in schema respaldo from public, anon, authenticated;
+             alter table respaldo.copias enable row level security;" > /dev/null
+
+          lista=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                    "$GH_API/repos/$REPO/actions/artifacts?name=copia-datos&per_page=100" \
+                  | jq -c '[.artifacts[]? | select(.expired | not) | {id, creado: .created_at}] | sort_by(.creado)')
+          total=$(echo "$lista" | jq 'length')
+          echo "Copias a la vista (copia-datos): $total"
+          [ "$total" != "0" ] || { echo "No queda ninguna a la vista. Nada que hacer."; exit 0; }
+
+          # Baja un archivo y deja sus dos JSON en $col y $cue.
+          bajar() {
+            local d="$trabajo/a$1"
+            rm -rf "$d" && mkdir -p "$d"
+            curl -sSL -H "Authorization: Bearer $GH_TOKEN" "$GH_API/repos/$REPO/actions/artifacts/$1/zip" -o "$d.zip"
+            unzip -q -o "$d.zip" -d "$d" && rm -f "$d.zip" || { echo "     no se pudo abrir el archivo"; return 1; }
+            col=$(ls "$d"/collections-*.json 2>/dev/null | head -1 || true)
+            cue=$(ls "$d"/cuentas-*.json 2>/dev/null | head -1 || true)
+            [ -n "$col" ] && jq -e 'type == "array" and length > 0' "$col" > /dev/null \
+              || { echo "     el archivo no trae las colecciones"; return 1; }
+            if [ -z "$cue" ]; then cue="$d/sin-cuentas.json"; echo '[]' > "$cue"; fi
+            jq -e 'type == "array"' "$cue" > /dev/null || { echo "     las cuentas vienen dañadas"; return 1; }
+          }
+          # ¿Lo guardado en la base es idéntico al archivo? Compara las huellas.
+          identica() {
+            q "select colecciones, cuentas from respaldo.copias where origen = 'archivo:$1' order by id desc limit 1;" > "$trabajo/base.json" || return 1
+            [ "$(jq 'length' "$trabajo/base.json")" = "1" ] || return 1
+            jq '.[0].colecciones' "$trabajo/base.json" > "$trabajo/base-col.json"
+            jq '.[0].cuentas' "$trabajo/base.json" > "$trabajo/base-cue.json"
+            [ "$(huella "$trabajo/base-col.json")" = "$(huella "$col")" ] && [ "$(huella "$trabajo/base-cue.json")" = "$(huella "$cue")" ]
+          }
+
+          hechas=0; malas=0
+          while read -r id creado; do
+            [[ "$id" =~ ^[0-9]+$ && "$creado" =~ ^[0-9T:.Z-]+$ ]] || { echo "  ✗ dato raro en la lista: se salta"; malas=$((malas + 1)); continue; }
+            fecha="${creado:0:10}"
+            ya=$(q "select count(*) as n from respaldo.copias where origen = 'archivo:$id';" | jq -r '.[0].n')
+            case "$MODO" in
+              mirar)
+                [ "$ya" != "0" ] && echo "  · $fecha — ya está guardada en privado" || echo "  · $fecha — todavía NO está en la base"
+                ;;
+              GUARDAR)
+                if [ "$ya" != "0" ]; then echo "  · $fecha — ya estaba guardada"; continue; fi
+                bajar "$id" || { echo "  ✗ $fecha — no se pudo bajar"; malas=$((malas + 1)); continue; }
+                etiqueta="copia$(openssl rand -hex 8)"
+                if grep -qF "\$$etiqueta\$" "$col" "$cue"; then echo "  ✗ $fecha — etiqueta repetida, se salta"; malas=$((malas + 1)); continue; fi
+                {
+                  printf "insert into respaldo.copias (creada, origen, colecciones, cuentas) values ('%s', 'archivo:%s', \$%s\$" "$creado" "$id" "$etiqueta"
+                  cat "$col"
+                  printf "\$%s\$::jsonb, \$%s\$" "$etiqueta" "$etiqueta"
+                  cat "$cue"
+                  printf "\$%s\$::jsonb) returning id;" "$etiqueta"
+                } > "$trabajo/insertar.sql"
+                qf "$trabajo/insertar.sql" > /dev/null || { echo "  ✗ $fecha — la base no la aceptó"; malas=$((malas + 1)); continue; }
+                if identica "$id"; then
+                  echo "  ✓ $fecha — guardada en privado ($(jq length "$col") colecciones, $(jq length "$cue") cuentas), idéntica al archivo"
+                  hechas=$((hechas + 1))
+                else
+                  echo "  ✗ $fecha — se guardó pero no quedó idéntica"; malas=$((malas + 1))
+                fi
+                rm -rf "$trabajo/a$id"
+                ;;
+              BORRAR)
+                if [ "$ya" = "0" ]; then echo "  · $fecha — no está en la base: NO se borra (primero GUARDAR)"; malas=$((malas + 1)); continue; fi
+                bajar "$id" || { echo "  ✗ $fecha — no se pudo bajar para comparar: NO se borra"; malas=$((malas + 1)); continue; }
+                if ! identica "$id"; then echo "  ✗ $fecha — lo guardado no es idéntico al archivo: NO se borra"; malas=$((malas + 1)); continue; fi
+                codigo=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $GH_TOKEN" \
+                           -H "Accept: application/vnd.github+json" "$GH_API/repos/$REPO/actions/artifacts/$id")
+                if [ "$codigo" = "204" ]; then echo "  ✓ $fecha — borrada (estaba idéntica en la base)"; hechas=$((hechas + 1))
+                else echo "  ✗ $fecha — GitHub no la borró (contestó $codigo)"; malas=$((malas + 1)); fi
+                rm -rf "$trabajo/a$id"
+                ;;
+            esac
+          done < <(echo "$lista" | jq -r '.[] | "\(.id) \(.creado)"')
+          rm -rf "$trabajo"
+
+          echo ""
+          [ "$MODO" = "mirar" ] || echo "Listas: $hechas · con problemas: $malas"
+          if [ "$MODO" = "BORRAR" ]; then
+            quedan=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                       "$GH_API/repos/$REPO/actions/artifacts?name=copia-datos&per_page=100" \
+                     | jq '[.artifacts[]? | select(.expired | not)] | length')
+            echo "Copias que siguen a la vista: $quedan"
+          fi
+          [ "$malas" = "0" ] || exit 1
