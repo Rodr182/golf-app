@@ -222,6 +222,12 @@ pruebas están en `supabase/pruebas/proteger_listas.sql`. La regla no está en
 `supabase/migrations/` a propósito: así nada la aplica sola, sin pasar antes
 por las pruebas.
 
+**Está puesta desde el 21 de diciembre de 2026.** Si un cambio en la app hace que
+alguien edite algo nuevo en una comunidad o en una ficha (por ejemplo, un campo
+que puedan tocar los miembros), hay que cambiar la regla y sus pruebas en el
+mismo cambio: si no, la base lo descarta en silencio. Después, correr
+**comprobar**.
+
 ## Compartir resultados por WhatsApp
 
 Toda ronda ya cerrada trae **📲 Compartir por WhatsApp**: al consolidar (en la
