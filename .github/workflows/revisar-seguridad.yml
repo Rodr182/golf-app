@@ -104,6 +104,35 @@ jobs:
           [ "$n" = "0" ] || grave "$n vista(s) que se saltan la llave de las tablas"
 
           echo ""
+          echo "== 2b. QUÉ GUARDA CADA TABLA (cuántas filas y qué columnas, nunca su contenido) =="
+          contenido=$(q "select n.nspname as esquema, c.relname as nombre,
+                                case when c.relkind in ('v','m') then 'vista' else 'tabla' end as tipo,
+                                (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I.%I', n.nspname, c.relname), false, true, '')))[1]::text::bigint as filas,
+                                (select string_agg(a.attname, ', ' order by a.attnum) from pg_attribute a
+                                  where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped) as columnas,
+                                (select string_agg(a.attname, ', ' order by a.attnum) from pg_attribute a
+                                  where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+                                    and a.attname ~* '(mail|correo|phone|telef|birth|nacim|dni|documento|address|direcc|password|token|secret)') as personales,
+                                exists (select 1 from pg_policies p where p.schemaname = n.nspname and p.tablename = c.relname
+                                         and p.cmd in ('SELECT','ALL') and p.roles && array['authenticated','public']::name[]
+                                         and coalesce(p.qual, '') = 'true') as la_lee_cualquier_cuenta,
+                                case when c.relkind in ('v','m') then left(regexp_replace(pg_get_viewdef(c.oid), '\s+', ' ', 'g'), 400) end as definicion
+                         from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                         where n.nspname in ($lista) and c.relkind in ('r','p','v','m','f')
+                         order by 1, 2;")
+          echo "$contenido" | jq -r '.[] | "  · \(.esquema).\(.nombre) (\(.tipo)) — \(.filas) fila(s)\(if .la_lee_cualquier_cuenta then " · la lee cualquier cuenta" else "" end)\n      columnas: \(.columnas)\(if .definicion then "\n      definición: \(.definicion)" else "" end)"'
+          echo "$contenido" | jq -r '.[] | select(.personales != null and .filas > 0 and .la_lee_cualquier_cuenta) | "\(.esquema).\(.nombre)|\(.personales)|\(.filas)"' \
+            | while IFS='|' read -r t cols f; do echo "  ✗ GRAVE: cualquier cuenta lee $cols de $f fila(s) en $t"; echo x >> "$informe.graves"; done
+          [ -f "$informe.graves" ] && { graves=$((graves + $(wc -l < "$informe.graves"))); rm -f "$informe.graves"; }
+          n=$(echo "$contenido" | jq '[.[] | select(.esquema == "public" and .nombre != "collections" and .filas > 0)] | length')
+          [ "$n" = "0" ] && bien "fuera de collections, las tablas están vacías" \
+                         || aviso "$n tabla(s) además de collections guardan datos (la app solo usa collections)"
+          echo "-- Lo que corre solo cuando alguien crea una cuenta (disparadores en auth.users):"
+          q "select tgname as disparador, tgfoid::regproc::text as funcion, tgenabled <> 'D' as activo
+             from pg_trigger where tgrelid = 'auth.users'::regclass and not tgisinternal order by 1;" \
+            | jq -r 'if length == 0 then "  · ninguno" else .[] | "  · \(.disparador) → \(.funcion)\(if .activo then "" else " (apagado)" end)" end'
+
+          echo ""
           echo "== 3. LAS REGLAS: QUIÉN LEE Y QUIÉN GUARDA QUÉ =="
           q "select tablename as tabla, policyname as regla, cmd as para, array_to_string(roles, ',') as a_quien,
                     coalesce(qual, '-') as para_leer_o_tocar, coalesce(with_check, '-') as para_guardar
