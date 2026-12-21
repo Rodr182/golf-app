@@ -1,0 +1,80 @@
+# Busca golpes imposibles en las tarjetas guardadas (solo lectura).
+#
+# Hasta diciembre de 2026, la "Tarjeta completa" aceptaba cualquier número: un
+# 4 corregido a 5 podía quedar como 45, y también se guardaba un 0. Esto revisa
+# todas las fechas (en curso y cerradas) y muestra cada golpe que no sea un
+# número entero de 1 a 15, con la fecha, el grupo y el hoyo para encontrarlo.
+#
+# El repositorio es público y este registro también: por eso muestra el id del
+# jugador y no su nombre.
+name: Buscar golpes imposibles
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  revisar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Revisar las tarjetas
+        env:
+          SB_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$SB_TOKEN" ] || { echo "ERROR: falta el secreto SUPABASE_TOKEN"; exit 1; }
+          api() { curl -sS -H "Authorization: Bearer $SB_TOKEN" -H "Content-Type: application/json" "$@"; }
+          proyectos=$(api https://api.supabase.com/v1/projects)
+          if ! echo "$proyectos" | jq -e 'type == "array"' > /dev/null 2>&1; then
+            echo "ERROR: la API de Supabase no devolvió la lista de proyectos."
+            echo "Respuesta: $(echo "$proyectos" | head -c 300)"
+            exit 1
+          fi
+          ref=$(echo "$proyectos" | jq -r '[.[] | select(.name | test("machetero|golf"; "i"))][0].id // .[0].id')
+          q() { api -X POST "https://api.supabase.com/v1/projects/$ref/database/query" -d "$(jq -n --arg s "$1" '{query:$s}')"; echo ""; }
+
+          # Un golpe es válido si es un entero de 1 a 15. Vacío o null es
+          # "todavía no se anotó" y no cuenta como problema.
+          NUM="case jsonb_typeof(t.v) when 'number' then (t.v::text)::numeric
+                 when 'string' then case when (t.v #>> '{}') ~ '^[0-9]+$' then (t.v #>> '{}')::numeric end end"
+          MALO="not (t.v = '\"\"'::jsonb or t.v = 'null'::jsonb)
+                and coalesce(not (($NUM) between 1 and 15 and ($NUM) = floor($NUM)), true)"
+
+          # Cada lista se abre solo si de verdad es una lista: un dato mal
+          # formado no tiene que tumbar la revisión entera.
+          lista() { echo "case when jsonb_typeof($1)='array' then $1 else '[]'::jsonb end"; }
+          EVENTOS="from public.collections c, jsonb_array_elements($(lista c.value)) e,
+                     jsonb_array_elements($(lista "e->'groups'")) g,
+                     jsonb_each(case when jsonb_typeof(g->'scores')='object' then g->'scores' else '{}'::jsonb end) s,
+                     jsonb_array_elements($(lista s.value)) with ordinality t(v, ord)
+                   where (c.key = 'gb_events_v1' or c.key like 'gb_events_v1:%')
+                     and coalesce(e->>'_deleted','false') <> 'true'"
+          RONDAS="from public.collections c, jsonb_array_elements($(lista c.value)) r,
+                    jsonb_array_elements($(lista "r->'teams'")) tm,
+                    jsonb_array_elements($(lista "tm->'players'")) p,
+                    jsonb_array_elements($(lista "p->'gross'")) with ordinality t(v, ord)
+                  where (c.key = 'gb_rounds_v2' or c.key like 'gb_rounds_v2:%')
+                    and coalesce(r->>'_deleted','false') <> 'true'"
+
+          echo "== Cuánto se revisó =="
+          q "select 'fechas en curso' as que, count(distinct e->>'id') as fechas, count(*) filter (where not (t.v = '\"\"'::jsonb or t.v = 'null'::jsonb)) as golpes_anotados $EVENTOS
+             union all
+             select 'fechas cerradas', count(distinct r->>'id'), count(*) filter (where not (t.v = '\"\"'::jsonb or t.v = 'null'::jsonb)) $RONDAS;"
+
+          echo ""
+          echo "== Golpes imposibles en fechas EN CURSO =="
+          q "select c.key as fila, e->>'date' as fecha, e->>'name' as nombre, e->>'status' as estado,
+                    g->>'id' as grupo, s.key as jugador_id, t.ord as casilla, t.v as golpes
+             $EVENTOS and $MALO order by 2 desc, 5, 6, 7;"
+
+          echo ""
+          echo "== Golpes imposibles en fechas CERRADAS =="
+          q "select c.key as fila, r->>'date' as fecha, r->>'eventName' as nombre,
+                    tm->>'id' as grupo, p->>'id' as jugador_id, t.ord as casilla, t.v as golpes
+             $RONDAS and $MALO order by 2 desc, 4, 5, 6;"
+
+          echo ""
+          echo "Casilla = posición en la tarjeta (1 a 18). En una fecha de una sola"
+          echo "vuelta jugada dos veces, de la 10 a la 18 es la segunda pasada."
+          echo "Si las dos listas salen vacías ([]), no hay nada que corregir."
