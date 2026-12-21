@@ -55,7 +55,7 @@ await nav("Jugador (yo)");
     await pw.nth(0).fill("corta"); await pw.nth(1).fill("corta");
     await page.locator('button:has-text("Actualizar contraseña")').click();
     await page.waitForTimeout(400);
-    T("rechaza una contraseña corta", /al menos 6/.test(await page.locator("body").innerText()));
+    T("rechaza una contraseña corta", /al menos 8/.test(await page.locator("body").innerText()));
     await pw.nth(0).fill("nueva123"); await pw.nth(1).fill("otra456");
     await page.locator('button:has-text("Actualizar contraseña")').click();
     await page.waitForTimeout(400);

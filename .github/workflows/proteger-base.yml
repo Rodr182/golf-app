@@ -1,0 +1,230 @@
+# Proteger la base: que cada uno cambie solo lo que le corresponde en las
+# listas que comparten todos (comunidades, jugadores, canchas y época).
+#
+# La regla está en supabase/reglas/proteger_listas.sql (cómo deshacerla, al
+# lado) y las pruebas en supabase/pruebas/proteger_listas.sql: lo que se prueba
+# es exactamente lo que se aplica. No está en supabase/migrations/ a propósito:
+# así nada la aplica solo, sin pasar antes por las pruebas.
+#
+# MODOS (campo "modo"):
+#   probar     — por defecto. Pone la regla y la prueba sobre los datos de
+#                verdad, haciendo de cuenta que es cada persona, y después
+#                DESHACE TODO: la base queda exactamente como estaba.
+#   APLICAR    — pone la regla de verdad, sube a 8 el largo mínimo de las
+#                contraseñas NUEVAS, y vuelve a probar. Si alguna prueba no
+#                sale bien, la regla se deshace sola y el flujo falla.
+#   comprobar  — corre las pruebas contra lo que está puesto ahora. No cambia
+#                nada.
+#   REVERTIR   — saca la regla (las listas vuelven a aceptar todo).
+#
+# El registro muestra solo el resultado de cada prueba, nunca datos de nadie.
+# El administrador de la app se toma de APP_ADMIN_EMAILS (App.jsx) y viaja a la
+# base como una huella (sha256), no como correo.
+name: Proteger la base
+
+on:
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: "probar (no cambia nada) · APLICAR · comprobar · REVERTIR"
+        required: true
+        default: "probar"
+        type: choice
+        options: [probar, APLICAR, comprobar, REVERTIR]
+
+permissions:
+  contents: read
+
+jobs:
+  proteger:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Proteger
+        env:
+          SB_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
+          MODO: ${{ inputs.modo }}
+        run: |
+          set -uo pipefail
+          SB_API="${SB_API:-https://api.supabase.com}"
+          case "$MODO" in probar|APLICAR|comprobar|REVERTIR) ;; *) echo "ERROR: modo desconocido"; exit 1;; esac
+          [ -n "$SB_TOKEN" ] || { echo "ERROR: falta el secreto SUPABASE_TOKEN"; exit 1; }
+          api() { curl -sS -H "Authorization: Bearer $SB_TOKEN" -H "Content-Type: application/json" "$@"; }
+          proyectos=$(api "$SB_API/v1/projects")
+          echo "$proyectos" | jq -e 'type == "array"' > /dev/null 2>&1 \
+            || { echo "ERROR: la API de Supabase no devolvió la lista de proyectos."; exit 1; }
+          ref=$(echo "$proyectos" | jq -r '[.[] | select(.name | test("machetero|golf"; "i"))][0].id // .[0].id')
+
+          MIG=supabase/reglas/proteger_listas.sql
+          PRU=supabase/pruebas/proteger_listas.sql
+          DES=supabase/reglas/deshacer_proteger_listas.sql
+          for f in "$MIG" "$PRU" "$DES"; do [ -s "$f" ] || { echo "ERROR: falta $f"; exit 1; }; done
+          trabajo=$(mktemp -d)
+
+          # Corre el SQL de un archivo. Deja la respuesta en $trabajo/resp.
+          # Nunca se muestra entera: podría repetir parte de la consulta.
+          qf() {
+            jq -n --rawfile s "$1" '{query: $s}' > "$trabajo/cuerpo.json"
+            api -X POST "$SB_API/v1/projects/$ref/database/query" --data-binary @"$trabajo/cuerpo.json" > "$trabajo/resp" || true
+          }
+          ok_resp() { jq -e 'type == "array"' "$trabajo/resp" > /dev/null 2>&1; }
+          # El error, en una línea, sin nada que parezca un correo.
+          error_corto() { jq -r '.message // .error // tostring' "$trabajo/resp" 2>/dev/null | head -1 \
+                            | sed -E 's/[^ "'"'"']+@[^ "'"'"']+/***/g' | cut -c1-200; }
+          # Las líneas de las pruebas (y solo esas) del error a propósito "RESULTADO".
+          resultado() { jq -r '.message // .error // .msg // ""' "$trabajo/resp" 2>/dev/null | sed 's/\\n/\n/g' \
+                          | sed -n '/RESULTADO/,$p' | grep -E '^(  (✓|✗|⚠️|·)|-- )' || true; }
+
+          # Etiqueta al azar para meter cada archivo dentro de un solo bloque
+          # (así todo pasa entero o no pasa nada).
+          t=$(openssl rand -hex 8)
+          for f in "$MIG" "$PRU" "$DES"; do
+            grep -q "\$[a-z]$t\\$" "$f" && { echo "ERROR: etiqueta repetida, volver a lanzar"; exit 1; }
+          done
+
+          # Los administradores de la app, como huellas: la base compara la
+          # huella del correo de cada cuenta, así el correo no viaja.
+          huellas='[]'
+          lista=$(grep -oE 'const APP_ADMIN_EMAILS = \[[^]]*\]' frontend/src/App.jsx | grep -oE '"[^"]+"' | tr -d '"' || true)
+          for e in $lista; do
+            echo "::add-mask::$e"
+            [[ "$e" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || continue
+            h=$(printf '%s' "$e" | tr 'A-Z' 'a-z' | sha256sum | cut -d' ' -f1)
+            huellas=$(echo "$huellas" | jq -c --arg h "$h" '. + [$h]')
+          done
+          echo "Administradores de la app en App.jsx: $(echo "$huellas" | jq length)"
+          admins="insert into privado.admins_app (user_id)
+                    select u.id from auth.users u
+                    where encode(sha256(convert_to(lower(u.email), 'UTF8')), 'hex') in (select jsonb_array_elements_text('$huellas'::jsonb))
+                  on conflict do nothing;
+                  delete from privado.admins_app a
+                    where not exists (select 1 from auth.users u where u.id = a.user_id
+                      and encode(sha256(convert_to(lower(u.email), 'UTF8')), 'hex') in (select jsonb_array_elements_text('$huellas'::jsonb)));"
+
+          # Fechas de nacimiento: lo que se fija ANTES de poner la regla, y la
+          # cuenta de después: ninguna cuenta puede quedarse sin la suya.
+          fechas="from public.collections k, jsonb_array_elements(k.value) p
+                    where k.key = 'gb_players_v2' and jsonb_typeof(k.value) = 'array'
+                      and jsonb_typeof(p) = 'object' and coalesce(p->>'birth', '') <> ''"
+          previo="select count(distinct p->>'id') into a_la_cuenta $fechas
+                    and p->>'birth' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\$'
+                    and exists (select 1 from auth.users u where u.id::text = p->>'id'
+                                  and coalesce(u.raw_user_meta_data->>'birth', '') = '');
+                  select count(*) into sin_duenio $fechas
+                    and not exists (select 1 from auth.users u where u.id::text = p->>'id');
+                  select coalesce(array_agg(distinct p->>'id'), '{}') into con_fecha $fechas
+                    and p->>'birth' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\$'
+                    and exists (select 1 from auth.users u where u.id::text = p->>'id');"
+          perdidas="select count(*) into perdidas from auth.users u
+                      where u.id::text = any(con_fecha) and coalesce(u.raw_user_meta_data->>'birth', '') = '';"
+          variables="a_la_cuenta int := 0; sin_duenio int := 0; con_fecha text[] := '{}'; perdidas int := 0;"
+
+          bloque_pruebas() {   # $1 = "con regla" (probar) o "" (comprobar)
+            {
+              echo "do \$d$t\$ declare r text := ''; $variables begin"
+              if [ -n "$1" ]; then
+                echo "$previo"
+                printf ' execute $m%s$' "$t"; cat "$MIG"; printf '$m%s$;\n' "$t"
+                printf ' execute $a%s$%s$a%s$;\n' "$t" "$admins" "$t"
+                echo "$perdidas"
+              fi
+              printf ' execute $p%s$' "$t"; cat "$PRU"; printf '$p%s$;\n' "$t"
+              echo " r := pg_temp.probar_proteccion();"
+              if [ -n "$1" ]; then
+                echo " r := r || E'-- Fechas de nacimiento\n';"
+                echo " r := r || case when perdidas = 0 then '  ✓ ninguna cuenta pierde su fecha de nacimiento (la sigue viendo su dueño, en su perfil)'"
+                echo "                else format('  ✗ %s cuenta(s) perderían su fecha de nacimiento', perdidas) end || E'\n';"
+                echo " if a_la_cuenta > 0 then r := r || format('  · %s fecha(s) que estaban solo en la lista pasan a la cuenta de su dueño', a_la_cuenta) || E'\n'; end if;"
+                echo " if sin_duenio > 0 then r := r || format('  · %s fecha(s) de jugadores sin cuenta salen de la lista (ninguna pantalla las muestra; quedan en las copias)', sin_duenio) || E'\n'; end if;"
+              fi
+              echo " raise exception 'RESULTADO%', E'\n' || r;"
+              echo "end \$d$t\$;"
+            } > "$trabajo/pruebas.sql"
+          }
+          correr_pruebas() {   # imprime las líneas y deja en $fallas cuántas fallaron
+            qf "$trabajo/pruebas.sql"
+            lineas=$(resultado)
+            if [ -z "$lineas" ]; then
+              echo "  ✗ las pruebas no llegaron a correr: $(error_corto)"; fallas=1; return
+            fi
+            echo "$lineas"
+            fallas=$(echo "$lineas" | grep -c '✗' || true)
+          }
+          puesta() {
+            echo "select count(*) as n from pg_trigger where tgname = 'proteger_listas' and tgrelid = 'public.collections'::regclass;" > "$trabajo/q.sql"
+            qf "$trabajo/q.sql"; jq -r '.[0].n // 0' "$trabajo/resp" 2>/dev/null || echo 0
+          }
+          largo_contrasena() { api "$SB_API/v1/projects/$ref/config/auth" | jq -r '.password_min_length // "?"'; }
+
+          case "$MODO" in
+            probar)
+              echo "== Probando la regla sobre los datos de verdad (al final se deshace todo) =="
+              bloque_pruebas "con regla"; correr_pruebas
+              echo ""
+              echo "  · la contraseña mínima para las NUEVAS pasaría de $(largo_contrasena) a 8 caracteres (las de hoy siguen sirviendo)"
+              echo ""
+              echo "La base quedó exactamente como estaba."
+              [ "$fallas" = "0" ] && echo "RESULTADO: la regla está lista para APLICAR." || { echo "RESULTADO: $fallas prueba(s) no salieron bien: NO aplicar."; exit 1; }
+              ;;
+
+            APLICAR)
+              echo "== Poniendo la regla =="
+              # Todo en un solo bloque: si alguna cuenta fuera a perder su fecha de
+              # nacimiento, no queda nada puesto.
+              {
+                printf 'do $d%s$ declare %s begin\n' "$t" "$variables"
+                echo "$previo"
+                printf ' execute $m%s$' "$t"; cat "$MIG"; printf '$m%s$;\n' "$t"
+                printf ' execute $a%s$%s$a%s$;\n' "$t" "$admins" "$t"
+                echo "$perdidas"
+                echo " if perdidas > 0 then raise exception 'se perderían % fecha(s) de nacimiento: no se puso nada', perdidas; end if;"
+                printf 'end $d%s$;\n' "$t"
+              } > "$trabajo/aplicar.sql"
+              qf "$trabajo/aplicar.sql"
+              ok_resp || { echo "ERROR: no se pudo poner la regla (no quedó nada a medias): $(error_corto)"; exit 1; }
+              echo "  ✓ puesta"
+              echo ""
+              echo "== Comprobando, haciendo de cuenta que es cada persona =="
+              bloque_pruebas ""; correr_pruebas
+              if [ "$fallas" != "0" ]; then
+                echo ""
+                echo "== Algo no salió bien: deshaciendo =="
+                { printf 'do $d%s$ begin execute $x%s$' "$t" "$t"; cat "$DES"; printf '$x%s$; end $d%s$;\n' "$t" "$t"; } > "$trabajo/deshacer.sql"
+                qf "$trabajo/deshacer.sql"
+                ok_resp && echo "  ✓ deshecha: la app sigue como antes" || echo "  ✗ NO se pudo deshacer: correr el modo REVERTIR ($(error_corto))"
+                exit 1
+              fi
+              echo ""
+              echo "== Contraseñas nuevas: al menos 8 caracteres =="
+              antes=$(largo_contrasena)
+              if [ "$antes" = "?" ] || [ "$antes" -lt 8 ] 2>/dev/null; then
+                api -X PATCH "$SB_API/v1/projects/$ref/config/auth" -d '{"password_min_length": 8}' > "$trabajo/resp" || true
+                ahora=$(largo_contrasena)
+                [ "$ahora" = "8" ] && echo "  ✓ de $antes a 8 (las contraseñas de hoy siguen sirviendo)" \
+                                   || echo "  ⚠️  no se pudo cambiar (sigue en $ahora): $(error_corto)"
+              else
+                echo "  ✓ ya estaba en $antes"
+              fi
+              echo ""
+              echo "RESULTADO: la regla quedó puesta y comprobada."
+              ;;
+
+            comprobar)
+              if [ "$(puesta)" != "1" ]; then
+                echo "La regla NO está puesta (modo APLICAR para ponerla). No se prueba nada."
+                exit 1
+              fi
+              echo "== Comprobando lo que está puesto =="
+              bloque_pruebas ""; correr_pruebas
+              echo "  · contraseña mínima para las nuevas: $(largo_contrasena)"
+              [ "$fallas" = "0" ] && echo "RESULTADO: todo en orden." || { echo "RESULTADO: $fallas prueba(s) no salieron bien."; exit 1; }
+              ;;
+
+            REVERTIR)
+              { printf 'do $d%s$ begin execute $x%s$' "$t" "$t"; cat "$DES"; printf '$x%s$; end $d%s$;\n' "$t" "$t"; } > "$trabajo/deshacer.sql"
+              qf "$trabajo/deshacer.sql"
+              ok_resp || { echo "ERROR: no se pudo sacar la regla: $(error_corto)"; exit 1; }
+              echo "RESULTADO: regla sacada. Las listas compartidas vuelven a aceptar lo que mande cada celular."
+              ;;
+          esac

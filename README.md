@@ -194,6 +194,34 @@ a la vista en GitHub. Mientras el repositorio sea público, el registro muestra
 solo el resumen: el detalle sale cifrado para quien da su llave pública al
 lanzarla.
 
+### Proteger la base
+
+Las listas que comparten todos (comunidades, jugadores, canchas y el número de
+época) las lee cualquier cuenta, y cada celular las guarda enteras. La regla de
+`supabase/reglas/proteger_listas.sql` mira **qué cambió** antes de guardar y
+deja pasar solo lo que le toca a cada uno:
+
+- **Comunidades**: sus administradores cambian lo que quieran; cualquiera puede
+  postular (o retirar su postulación), salir y dejar sugerencias a su nombre;
+  una comunidad nueva queda a nombre de quien la crea. Nadie borra nada
+  sacándolo de la lista.
+- **Jugadores**: cada uno cambia solo su ficha. La fecha de nacimiento, el
+  correo y la contraseña no viajan en la lista (el perfil toma la fecha de la
+  cuenta de cada uno). Al ponerla, la fecha que estaba solo en la lista pasa
+  antes a la cuenta de su dueño; si alguna cuenta fuera a quedarse sin la suya,
+  no se pone nada.
+- **Canchas**: solo el administrador de la app. **Época**: solo el servidor.
+
+Lo que no corresponde no da error: se descarta en silencio y se guarda el resto,
+así el guardado nunca falla para quien hace lo normal. La acción
+`Proteger la base` tiene cuatro modos: **probar** (pone la regla, la prueba sobre
+los datos de verdad haciendo de cuenta que es cada persona, y deshace todo),
+**APLICAR** (la pone, sube a 8 el largo mínimo de las contraseñas nuevas y vuelve
+a probar; si algo falla, se deshace sola), **comprobar** y **REVERTIR**. Las
+pruebas están en `supabase/pruebas/proteger_listas.sql`. La regla no está en
+`supabase/migrations/` a propósito: así nada la aplica sola, sin pasar antes
+por las pruebas.
+
 ## Compartir resultados por WhatsApp
 
 Toda ronda ya cerrada trae **📲 Compartir por WhatsApp**: al consolidar (en la

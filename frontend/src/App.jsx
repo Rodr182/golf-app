@@ -1562,6 +1562,33 @@ function reintentarGuardado() {
 
 const store = CLOUD ? cloudStore : localStore;
 
+/* Lo que de la sesión NO viaja en la lista compartida de jugadores: esa
+   lista la lee cualquier cuenta. El correo, la contraseña y la fecha de
+   nacimiento solo los usa el perfil de cada uno. (La base, además, los saca si
+   llegaran: ver supabase/reglas/proteger_listas.sql.) */
+const fichaCompartida = (u) => {
+  const f = { ...u };
+  delete f.email; delete f.pass;
+  // Sin nube (modo de prueba) no hay cuenta de dónde tomar la fecha: se queda en la ficha.
+  if (CLOUD) delete f.birth;
+  return f;
+};
+/* Lo que el perfil propio toma de la cuenta (solo lo ve su dueño). */
+const conDatosDeLaCuenta = (ficha, user) => ({
+  ...ficha,
+  email: (user && user.email) || ficha.email,
+  birth: ((user && user.user_metadata) || {}).birth || ficha.birth || "",
+});
+/* Lo que el perfil guarda en la cuenta. La fecha de nacimiento va siempre que
+   haya una (así pasa a la cuenta la que estaba solo en la lista), o si la
+   persona la borró a propósito. Vacía y sin tocar NO se manda: un perfil abierto
+   con una sesión de antes (que todavía no la traía) no borra la de la cuenta. */
+const datosParaLaCuenta = (antes, despues) => {
+  const d = { name: despues.name, last: despues.last, last2: despues.last2 };
+  if (despues.birth || antes.birth) d.birth = despues.birth || "";
+  return d;
+};
+
 /* En modo nube: asegura que el usuario autenticado tenga su registro de jugador. */
 function ensureCloudPlayer(user, players, setPlayers) {
   const found = players.find((p) => p.id === user.id);
@@ -1584,7 +1611,8 @@ function ensureCloudPlayer(user, players, setPlayers) {
     // necesita saber si la persona tiene cuenta (para poder ser anotador).
     // El correo propio se toma de la sesión, que solo ve su dueño.
     cuenta: true,
-    birth: meta.birth || "",
+    // La fecha de nacimiento tampoco: solo la usa el perfil de cada uno, que la
+    // toma de su propia cuenta (ver conDatosDeLaCuenta).
     ...(meta.hcp == null ? {} : { hcp: meta.hcp }),
     plan: "free",
     communities: [],
@@ -1754,6 +1782,10 @@ const limpiarHash = () => {
   try { window.history.replaceState(null, "", window.location.pathname + window.location.search.replace(/[?&]type=recovery[^&]*/, "")); } catch {}
 };
 
+/* Largo mínimo de las contraseñas NUEVAS (crear cuenta, recuperar, cambiar).
+   Entrar no lo pide: quien ya tiene una más corta sigue entrando igual. */
+const MIN_PASS = 8;
+
 /* Pantalla para elegir la contraseña nueva tras abrir el enlace del correo */
 function NuevaPassword({ onListo }) {
   const [pass, setPass] = useState("");
@@ -1764,7 +1796,7 @@ function NuevaPassword({ onListo }) {
 
   const guardar = async () => {
     setErr("");
-    if (pass.length < 6) { setErr("La contraseña debe tener al menos 6 caracteres."); return; }
+    if (pass.length < MIN_PASS) { setErr(`La contraseña debe tener al menos ${MIN_PASS} caracteres.`); return; }
     if (pass !== pass2) { setErr("Las contraseñas no coinciden."); return; }
     setGuardando(true);
     const { error } = await sb.auth.updateUser({ password: pass });
@@ -1798,7 +1830,7 @@ function NuevaPassword({ onListo }) {
           ) : (
             <>
               <div style={{ fontFamily: "'Fraunces'", fontWeight: 600, fontSize: 20, color: C.green, marginBottom: 6 }}>Elige tu contraseña nueva</div>
-              <div style={{ fontSize: 13, color: "#6b7a72", marginBottom: 16 }}>Mínimo 6 caracteres.</div>
+              <div style={{ fontSize: 13, color: "#6b7a72", marginBottom: 16 }}>Mínimo {MIN_PASS} caracteres.</div>
               <Field label="Contraseña nueva*"><input style={inputStyle} type="password" value={pass} onChange={(e) => setPass(e.target.value)} /></Field>
               <Field label="Repetir contraseña*"><input style={inputStyle} type="password" value={pass2} onChange={(e) => setPass2(e.target.value)} /></Field>
               {err && <div style={{ color: C.red, fontSize: 13.5, fontWeight: 600, marginBottom: 12 }}>{err}</div>}
@@ -1856,7 +1888,7 @@ function Auth({ onAuth, players, setPlayers, verVideos = false, setVerVideos = (
         } else {
           if (!f.name || !f.email || !f.pass) { setErr("Completa los campos obligatorios."); return; }
           if (f.pass !== f.pass2) { setErr("Las contraseñas no coinciden."); return; }
-          if (f.pass.length < 6) { setErr("La contraseña debe tener al menos 6 caracteres."); return; }
+          if (f.pass.length < MIN_PASS) { setErr(`La contraseña debe tener al menos ${MIN_PASS} caracteres.`); return; }
           const { data, error } = await sb.auth.signUp({ email: f.email, password: f.pass, options: { data: { name: f.name, last: f.last, last2: f.last2, birth: f.birth, hcp: f.hcp === "" ? null : parseInt(f.hcp) } } });
           if (error) { setErr(/already|registered/i.test(error.message) ? "Ese email ya está registrado." : "No se pudo crear la cuenta: " + error.message); return; }
           if (!data.session) { setErr("Cuenta creada. Revisa tu correo para confirmarla y luego inicia sesión."); return; }
@@ -3398,7 +3430,7 @@ function PlayerView({ me, rounds, roundsStats, communities, players, courses: co
   };
   const savePassword = async () => {
     setPwMsg("");
-    if (pw.a.length < 6) { setPwMsg("La contraseña debe tener al menos 6 caracteres."); return; }
+    if (pw.a.length < MIN_PASS) { setPwMsg(`La contraseña debe tener al menos ${MIN_PASS} caracteres.`); return; }
     if (pw.a !== pw.b) { setPwMsg("Las contraseñas no coinciden."); return; }
     const err = await onChangePassword(pw.a);
     setPwMsg(err || "✓ Contraseña actualizada.");
@@ -3544,7 +3576,7 @@ function PlayerView({ me, rounds, roundsStats, communities, players, courses: co
           {cambiandoPw && (
             <div style={{ marginTop: 14 }}>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-                <Field label="Nueva contraseña" hint="Mínimo 6 caracteres"><input style={inputStyle} type="password" value={pw.a} onChange={(e) => setPw({ ...pw, a: e.target.value })} /></Field>
+                <Field label="Nueva contraseña" hint={`Mínimo ${MIN_PASS} caracteres`}><input style={inputStyle} type="password" value={pw.a} onChange={(e) => setPw({ ...pw, a: e.target.value })} /></Field>
                 <Field label="Repetir"><input style={inputStyle} type="password" value={pw.b} onChange={(e) => setPw({ ...pw, b: e.target.value })} /></Field>
               </div>
               {pwMsg && <div style={{ color: pwMsg.startsWith("✓") ? C.green : C.red, fontSize: 13.5, fontWeight: 600, marginBottom: 10 }}>{pwMsg}</div>}
@@ -6467,9 +6499,10 @@ export default function App() {
           const base = await loadData();
           // Se ignora la ficha marcada como borrada: ensureCloudPlayer la revive.
           const ficha = base.find((p) => p.id === u.id && !p._deleted) || ensureCloudPlayer(u, base, setPlayers);
-          // El correo se toma de la sesión (solo lo ve su dueño) y se pega en
-          // memoria: la lista compartida ya no lo lleva.
-          setMe({ ...ficha, email: u.email || ficha.email });
+          // El correo y la fecha de nacimiento se toman de la sesión (solo
+          // los ve su dueño) y se pegan en memoria: la lista compartida no
+          // los lleva.
+          setMe(conDatosDeLaCuenta(ficha, u));
         }
         // Sin sesión no se cargan datos: se cargan recién al iniciar sesión.
       } else {
@@ -6598,16 +6631,15 @@ export default function App() {
     if (clean.hcp === undefined || Number.isNaN(clean.hcp)) delete clean.hcp;
     const updated = { ...me, ...clean, _rev: (me._rev || 0) + 1 };
     setMe(updated);
-    // A la lista COMPARTIDA va la ficha sin correo: `me` lo lleva pegado en
-    // memoria desde la sesión, y si se guardara tal cual volvería a viajar a
-    // todos los celulares, que es justo lo que se quiso evitar.
-    const paraCompartir = { ...updated, cuenta: true };
-    delete paraCompartir.email;
-    delete paraCompartir.pass;
+    // A la lista COMPARTIDA va la ficha sin correo ni fecha de nacimiento:
+    // `me` los lleva pegados en memoria desde la sesión, y si se guardara tal
+    // cual volverían a viajar a todos los celulares, que es justo lo que se
+    // quiso evitar. La fecha se guarda en la cuenta (abajo).
+    const paraCompartir = { ...fichaCompartida(updated), cuenta: true };
     setPlayers((prev) => (prev.some((p) => p.id === updated.id)
       ? prev.map((p) => (p.id === updated.id ? paraCompartir : p))
       : [...prev, paraCompartir]));
-    if (CLOUD) { try { await sb.auth.updateUser({ data: { name: updated.name, last: updated.last, last2: updated.last2, birth: updated.birth } }); } catch {} }
+    if (CLOUD) { try { await sb.auth.updateUser({ data: datosParaLaCuenta(me, updated) }); } catch {} }
   };
   const changePassword = CLOUD ? async (password) => {
     const { error } = await sb.auth.updateUser({ password });
@@ -6631,7 +6663,7 @@ export default function App() {
       setReady(false);
       const base = await loadData();
       const ficha = base.find((p) => p.id === u.cloudUser.id && !p._deleted) || ensureCloudPlayer(u.cloudUser, base, setPlayers);
-      setMe({ ...ficha, email: u.cloudUser.email || ficha.email });
+      setMe(conDatosDeLaCuenta(ficha, u.cloudUser));
       setReady(true);
       return;
     }
@@ -6656,9 +6688,12 @@ export default function App() {
   const setPlan = (plan) => {
     const u = { ...me, plan };
     setMe(u);
-    // Misma precaución que en saveProfile: el correo no vuelve a la lista compartida.
-    const paraCompartir = { ...u }; delete paraCompartir.email; delete paraCompartir.pass;
+    // Misma precaución que en saveProfile: el correo y la fecha no vuelven a la lista compartida.
+    const paraCompartir = fichaCompartida(u);
     setPlayers((prev) => prev.map((p) => (p.id === u.id ? paraCompartir : p)));
+    // Y como en saveProfile, la fecha queda en la cuenta: si estaba solo en la
+    // lista, no se pierde al salir de ella.
+    if (CLOUD && u.birth) sb.auth.updateUser({ data: { birth: u.birth } }).catch(() => {});
   };
   const toggleCommunityPro = (c) => setCommunities((prev) => prev.map((x) => (x.id === c.id ? { ...x, pro: !x.pro } : x)));
   const myPro = userIsPro(me);

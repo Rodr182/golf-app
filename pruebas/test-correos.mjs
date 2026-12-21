@@ -55,15 +55,49 @@ console.log("\n=== 4. EL CÓDIGO NO GUARDA EL CORREO EN LA LISTA COMPARTIDA ==="
 {
   // Dos sitios escriben la ficha propia a la lista de todos: ambos tienen que
   // sacar el correo antes, porque `me` lo lleva pegado desde la sesión.
+  // Los dos pasan la ficha por fichaCompartida, que saca el correo, la
+  // contraseña y (en la nube) la fecha de nacimiento. Se prueba de verdad,
+  // ejecutándola, no solo mirando el texto.
+  const fuente = src.slice(src.indexOf("const fichaCompartida"), src.indexOf("/* Lo que el perfil propio toma de la cuenta"));
+  const fc = (CLOUD) => new Function("CLOUD", `${fuente}; return fichaCompartida;`)(CLOUD);
+  const yo = { id: "a", name: "Aldo", email: "a@t.com", pass: "x", birth: "1970-01-01", hcp: 9 };
+  const nube = fc(true)(yo), local = fc(false)(yo);
+  check("en la nube, la ficha compartida no lleva correo, contraseña ni fecha de nacimiento",
+    !("email" in nube) && !("pass" in nube) && !("birth" in nube) && nube.name === "Aldo" && nube.hcp === 9, JSON.stringify(nube));
+  check("sin nube (modo de prueba) la fecha se queda, el correo no", local.birth === "1970-01-01" && !("email" in local), JSON.stringify(local));
+  check("y no toca la ficha original (el perfil la sigue mostrando)", yo.email === "a@t.com" && yo.birth === "1970-01-01");
   const perfil = src.slice(src.indexOf("const saveProfile"), src.indexOf("const changePassword"));
-  check("saveProfile borra el correo antes de compartir", /delete paraCompartir\.email/.test(perfil));
+  check("saveProfile pasa la ficha por fichaCompartida antes de compartir", /fichaCompartida\(updated\)/.test(perfil));
   check("y no comparte el objeto con el correo", !/setPlayers\(\(prev\) => \(prev\.some\(\(p\) => p\.id === updated\.id\)\s*\?\s*prev\.map\(\(p\) => \(p\.id === updated\.id \? updated :/.test(perfil));
   const plan = src.slice(src.indexOf("const setPlan"), src.indexOf("const setPlan") + 420);
-  check("setPlan también lo borra", /delete paraCompartir\.email/.test(plan));
+  check("setPlan también", /fichaCompartida\(u\)/.test(plan));
   // Hasta el final de la función, no un trozo de largo fijo: si la función
   // crece, un corte por longitud se queda mirando el pedazo equivocado.
   const ensure = src.slice(src.indexOf("function ensureCloudPlayer"), src.indexOf("/* ---------------- ESTILOS"));
   check("la ficha nueva nace sin correo", !/email: user\.email/.test(ensure) && /cuenta: true/.test(ensure));
+  check("ni fecha de nacimiento", !/birth:/.test(ensure));
+  // El perfil propio toma la fecha de la cuenta (que solo ve su dueño).
+  const fuente2 = src.slice(src.indexOf("const conDatosDeLaCuenta"), src.indexOf("/* En modo nube: asegura"));
+  const cdc = new Function(`${fuente2}; return conDatosDeLaCuenta;`)();
+  const m = cdc({ id: "a", name: "Aldo" }, { email: "a@t.com", user_metadata: { birth: "1970-01-01" } });
+  check("el perfil propio toma el correo y la fecha de la cuenta", m.email === "a@t.com" && m.birth === "1970-01-01", JSON.stringify(m));
+  const m2 = cdc({ id: "a", name: "Aldo", birth: "1971-01-01" }, { email: "a@t.com", user_metadata: {} });
+  check("si la cuenta todavía no la tiene, usa la que estaba en la lista", m2.birth === "1971-01-01", JSON.stringify(m2));
+
+  // Lo que el perfil guarda en la cuenta: ninguna fecha se pierde.
+  const dpc = new Function(`${fuente2}; return datosParaLaCuenta;`)();
+  const nombre = { name: "Aldo", last: "A", last2: "" };
+  const d1 = dpc({ ...nombre, birth: "" }, { ...nombre, birth: "" });
+  check("perfil con la fecha vacía y sin tocar: no borra la que tenga la cuenta", !("birth" in d1) && d1.name === "Aldo", JSON.stringify(d1));
+  const d2 = dpc({ ...nombre, birth: "1970-01-01" }, { ...nombre, birth: "1970-01-01" });
+  check("fecha sin cambios: igual se guarda en la cuenta (la que estaba solo en la lista pasa a la cuenta)", d2.birth === "1970-01-01", JSON.stringify(d2));
+  const d3 = dpc({ ...nombre, birth: "" }, { ...nombre, birth: "1980-05-05" });
+  check("fecha nueva: se guarda", d3.birth === "1980-05-05", JSON.stringify(d3));
+  const d4 = dpc({ ...nombre, birth: "1970-01-01" }, { ...nombre, birth: "" });
+  check("fecha borrada a propósito: se borra de la cuenta", d4.birth === "", JSON.stringify(d4));
+  check("saveProfile guarda en la cuenta con datosParaLaCuenta", /updateUser\(\{ data: datosParaLaCuenta\(me, updated\) \}\)/.test(perfil));
+  const planEntero = src.slice(src.indexOf("const setPlan"), src.indexOf("const toggleCommunityPro"));
+  check("setPlan deja la fecha en la cuenta antes de sacarla de la lista", /if \(CLOUD && u\.birth\) sb\.auth\.updateUser\(\{ data: \{ birth: u\.birth \} \}\)/.test(planEntero));
 }
 
 console.log("\n=== 5. 'TIENE CUENTA' YA NO DEPENDE DEL CORREO ===");
