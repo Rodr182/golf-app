@@ -35,6 +35,12 @@ Para empezar: crea tu cuenta → **Comunidades → + Nueva comunidad** → defin
 las reglas → comparte el enlace de la app con tu grupo para que postulen.
 También puedes jugar sin comunidad desde **Iniciar Ronda → Ronda libre**.
 
+Para quien recién llega hay cinco **videos tutoriales** cortos, en formato de
+celular y con subtítulos: crear la cuenta, inscribirse, anotar scores, ver
+resultados y organizar una fecha. Se graban con la app de verdad y una
+comunidad inventada; `scripts/videos/LEEME.md` explica cómo volver a
+grabarlos cuando la app cambie.
+
 ## Instalar la app en el celular
 
 GolfBuddy se puede instalar como una app más, con su ícono en la pantalla del
