@@ -41,10 +41,17 @@ jobs:
       - name: Sacar la cuenta
         env:
           SB_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
-          EMAIL: ${{ inputs.email }}
           CONFIRMAR: ${{ inputs.confirmar }}
         run: |
           set -euo pipefail
+          # El email NO va en "env:": GitHub escribe esos valores al principio del
+          # registro, y en un repositorio público el registro lo lee cualquiera.
+          # Se toma del aviso que lanzó la corrida y se tapa (***) en todo lo que
+          # salga después, también escrito en minúsculas.
+          EMAIL=$(jq -r '.inputs.email // ""' "$GITHUB_EVENT_PATH")
+          [ -n "$EMAIL" ] || { echo "ERROR: falta el email"; exit 1; }
+          echo "::add-mask::$EMAIL"
+          echo "::add-mask::${EMAIL,,}"
           [ -n "$SB_TOKEN" ] || { echo "ERROR: falta el secreto SUPABASE_TOKEN"; exit 1; }
           # Sin BORRAR, revisa todo y no toca nada: así se puede ver primero si
           # la cuenta tiene actividad, antes de decidir.
@@ -67,7 +74,7 @@ jobs:
           # antes quedaron congeladas: si solo se mirara ahí, alguien que jugó
           # después del reparto parecería "sin actividad" y se le podría borrar
           # la cuenta. Se mira en TODOS los lugares, viejos y nuevos.
-          quien=$(q "select u.id::text as id, u.email, u.created_at,
+          quien=$(q "select u.id::text as id, regexp_replace(u.email, '^([^@]{0,2})[^@]*@', '\\1***@') as email, u.created_at,
                             (select count(*) from public.collections c1, jsonb_array_elements(c1.value) r,
                                     jsonb_array_elements(coalesce(r->'results'->'rows','[]'::jsonb)) row
                               where (c1.key = 'gb_rounds_v2' or c1.key like 'gb_rounds_v2:%')

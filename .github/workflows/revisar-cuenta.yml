@@ -25,9 +25,16 @@ jobs:
       - name: Estado de la cuenta
         env:
           SB_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
-          EMAIL: ${{ inputs.email }}
         run: |
           set -euo pipefail
+          # El email NO va en "env:": GitHub escribe esos valores al principio del
+          # registro, y en un repositorio público el registro lo lee cualquiera.
+          # Se toma del aviso que lanzó la corrida y se tapa (***) en todo lo que
+          # salga después, también escrito en minúsculas.
+          EMAIL=$(jq -r '.inputs.email // ""' "$GITHUB_EVENT_PATH")
+          [ -n "$EMAIL" ] || { echo "ERROR: falta el email"; exit 1; }
+          echo "::add-mask::$EMAIL"
+          echo "::add-mask::${EMAIL,,}"
           [ -n "$SB_TOKEN" ] || { echo "ERROR: falta el secreto SUPABASE_TOKEN"; exit 1; }
           # El email se mete en el SQL con "dollar quoting" ($mail$…$mail$): así
           # no hay que escapar comillas y no se puede colar nada raro.
@@ -53,7 +60,7 @@ jobs:
 
           echo "== La cuenta =="
           # Se eligen las columnas a mano: la del hash de la contraseña NO se pide.
-          resp=$(q "select email,
+          resp=$(q "select regexp_replace(email, '^([^@]{0,2})[^@]*@', '\\1***@') as email,
                            created_at,
                            email_confirmed_at,
                            last_sign_in_at,
@@ -73,7 +80,7 @@ jobs:
           echo "== Emails parecidos (por si se registró con otro) =="
           usuario=$(printf '%s' "$EMAIL" | cut -d@ -f1)
           case "$usuario" in *'$u$'*) usuario="";; esac
-          q "select email, created_at from auth.users
+          q "select regexp_replace(email, '^([^@]{0,2})[^@]*@', '\\1***@') as email, created_at from auth.users
              where email ilike '%' || \$u\$${usuario}\$u\$ || '%' order by created_at;"
 
           echo ""
