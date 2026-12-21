@@ -35,6 +35,28 @@ Para empezar: crea tu cuenta → **Comunidades → + Nueva comunidad** → defin
 las reglas → comparte el enlace de la app con tu grupo para que postulen.
 También puedes jugar sin comunidad desde **Iniciar Ronda → Ronda libre**.
 
+## Instalar la app en el celular
+
+GolfBuddy se puede instalar como una app más, con su ícono en la pantalla del
+celular, sin pasar por la tienda de apps. Se abre a pantalla completa, sin la
+barra del navegador, y se actualiza sola igual que la página.
+
+- **Android (Chrome):** en el inicio de la app sale la tarjeta *Instala
+  GolfBuddy en tu celular* con el botón **Instalar**. Si no sale el botón:
+  menú **⋮** → **Instalar app** (o *Agregar a la pantalla principal*).
+- **iPhone (Safari):** botón **Compartir** (el cuadrado con la flecha hacia
+  arriba; si no se ve, primero **⋯**) → **Agregar a inicio** → **Agregar**.
+  La app instalada del iPhone guarda su sesión aparte de Safari: la primera
+  vez que se abre desde el ícono pide el correo y la contraseña.
+
+La tarjeta no sale si la app ya se abrió desde el ícono, y quien toca **Ahora
+no** no la vuelve a ver en un mes.
+
+El logo (una G con su bandera) está en `scripts/icono/logo.svg`. Si se cambia,
+`node scripts/icono/generar.mjs` vuelve a armar todos los íconos en
+`frontend/public/` (el de Android va con el dibujo un poco más chico, porque
+cada teléfono lo recorta a su manera: círculo, gota o cuadrado).
+
 ## Si olvidaste tu contraseña
 
 En la pantalla de inicio de sesión: **¿Olvidaste tu contraseña?** → escribes

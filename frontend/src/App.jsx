@@ -1528,6 +1528,35 @@ function useMedia(query) {
   return matches;
 }
 
+/* ---- INSTALAR LA APP (un ícono en el celular) ----
+   Chrome y Edge (Android y computador) avisan con "beforeinstallprompt" que
+   la app se puede instalar. Ese aviso llega una sola vez, apenas carga la
+   página, así que se guarda acá; lo usa el botón "Instalar" de la tarjeta del
+   inicio. El iPhone no avisa nada: ahí la tarjeta explica los pasos. */
+let avisoInstalar = null;
+const escuchasInstalar = new Set();
+const avisarInstalar = () => escuchasInstalar.forEach((f) => f());
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); avisoInstalar = e; avisarInstalar(); });
+  window.addEventListener("appinstalled", () => {
+    avisoInstalar = null;
+    try { localStorage.setItem("gb_app_instalada", "1"); } catch {}
+    avisarInstalar();
+  });
+}
+// ¿Se abrió desde el ícono (como app) y no desde el navegador?
+const abiertaComoApp = () => {
+  try { return window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true; }
+  catch { return false; }
+};
+// El iPad nuevo se presenta como Mac: se lo reconoce porque tiene pantalla táctil.
+const tipoCelular = () => {
+  const ua = navigator.userAgent || "";
+  if (/iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) return "iphone";
+  if (/Android/i.test(ua)) return "android";
+  return "";
+};
+
 /* ---- SELLO DE VERSIÓN ----
    El celular puede quedarse con una versión vieja guardada en caché durante
    días. Cada compilación deja su sello en el código y en version.json; la app
@@ -1550,8 +1579,12 @@ function useVersionNueva(intervaloMs = 10 * 60 * 1000) {
     };
     revisar();
     const t = setInterval(revisar, intervaloMs);
+    // La app instalada pasa días abierta en segundo plano: al volver a
+    // mirarla también se revisa (en el iPhone "focus" no siempre llega).
+    const alVolver = () => { if (document.visibilityState === "visible") revisar(); };
     window.addEventListener("focus", revisar);
-    return () => { vivo = false; clearInterval(t); window.removeEventListener("focus", revisar); };
+    document.addEventListener("visibilitychange", alVolver);
+    return () => { vivo = false; clearInterval(t); window.removeEventListener("focus", revisar); document.removeEventListener("visibilitychange", alVolver); };
   }, [intervaloMs]);
   return hayNueva;
 }
@@ -1664,7 +1697,7 @@ function NuevaPassword({ onListo }) {
   };
 
   return (
-    <div style={{ minHeight: "100%", display: "grid", placeItems: "center", padding: "40px 16px",
+    <div style={{ minHeight: "100%", flex: "1 0 auto", display: "grid", placeItems: "center", padding: "40px 16px",
       background: `radial-gradient(120% 90% at 80% -10%, ${C.green} 0%, ${C.greenDeep} 55%, #061812 100%)` }}>
       <div style={{ width: "100%", maxWidth: 420 }}>
         <div style={{ textAlign: "center", marginBottom: 26 }}>
@@ -1762,7 +1795,7 @@ function Auth({ onAuth, players, setPlayers }) {
   };
 
   return (
-    <div style={{ minHeight: "100%", display: "grid", placeItems: "center", padding: "40px 16px",
+    <div style={{ minHeight: "100%", flex: "1 0 auto", display: "grid", placeItems: "center", padding: "40px 16px",
       background: `radial-gradient(120% 90% at 80% -10%, ${C.green} 0%, ${C.greenDeep} 55%, #061812 100%)` }}>
       <div style={{ width: "100%", maxWidth: 420 }}>
         <div style={{ textAlign: "center", marginBottom: 26 }}>
@@ -5631,6 +5664,91 @@ function AdSlot({ label = "Espacio publicitario", height = 92, anuncios = ANUNCI
   );
 }
 
+/* El botón Compartir del iPhone (cuadrado con flecha hacia arriba), para que
+   se reconozca en los pasos. */
+const IconoCompartir = () => (
+  <svg width="15" height="17" viewBox="0 0 16 18" fill="none" stroke="currentColor" strokeWidth="1.7"
+    strokeLinecap="round" strokeLinejoin="round" aria-label="Compartir" style={{ verticalAlign: "-2px", margin: "0 2px" }}>
+    <path d="M8 11.5V1.5M4.6 4.6 8 1.2l3.4 3.4" /><path d="M5.4 7.5H2.5v9h11v-9h-2.9" />
+  </svg>
+);
+
+/* Tarjeta del inicio que invita a instalar la app: con botón directo donde el
+   navegador lo permite (Chrome, Edge), o con los pasos (iPhone, y Android si
+   el navegador no ofrece el botón). No sale si ya se abrió desde el ícono, si
+   se instaló desde aquí, ni durante un mes después de tocar "Ahora no". */
+const OCULTAR_INSTALAR_DIAS = 30;
+function TarjetaInstalar() {
+  const [, refrescar] = useState(0);
+  const [verPasos, setVerPasos] = useState(false);
+  const [oculta, setOculta] = useState(() => {
+    try {
+      if (localStorage.getItem("gb_app_instalada")) return true;
+      const desde = Number(localStorage.getItem("gb_instalar_oculta")) || 0;
+      return Date.now() - desde < OCULTAR_INSTALAR_DIAS * 864e5;
+    } catch { return false; }
+  });
+  useEffect(() => {
+    const f = () => refrescar((n) => n + 1);
+    escuchasInstalar.add(f);
+    return () => { escuchasInstalar.delete(f); };
+  }, []);
+  const celular = tipoCelular();
+  if (oculta || abiertaComoApp()) return null;
+  if (!avisoInstalar && !celular) return null;   // computador sin opción de instalar
+  const ahoraNo = () => { try { localStorage.setItem("gb_instalar_oculta", String(Date.now())); } catch {} setOculta(true); };
+  const instalar = async () => {
+    const aviso = avisoInstalar;
+    if (!aviso) return;
+    avisoInstalar = null;   // el aviso del navegador sirve una sola vez
+    try {
+      aviso.prompt();
+      const { outcome } = await aviso.userChoice;
+      if (outcome === "accepted") { try { localStorage.setItem("gb_app_instalada", "1"); } catch {} setOculta(true); return; }
+    } catch {}
+    refrescar((n) => n + 1);
+  };
+  const pasos = celular === "iphone" ? [
+    <>Toca el botón <b>Compartir</b> <IconoCompartir /> (en Safari está abajo; en Chrome, arriba a la derecha). Si no lo ves, toca primero <b>⋯</b>.</>,
+    <>Baja en la lista y elige <b>«Agregar a inicio»</b>.</>,
+    <>Toca <b>«Agregar»</b>. El ícono de GolfBuddy queda en tu pantalla.</>,
+  ] : [
+    <>Toca el menú del navegador: <b>⋮</b> arriba a la derecha (en Samsung, <b>≡</b> abajo).</>,
+    <>Elige <b>«Instalar app»</b> o <b>«Agregar a la pantalla principal»</b>.</>,
+    <>Confirma. El ícono de GolfBuddy queda junto a tus otras apps.</>,
+  ];
+  const nota = celular === "iphone"
+    ? "Ábrela siempre desde ese ícono. La primera vez puede pedirte tu correo y contraseña."
+    : "Si abriste el enlace desde WhatsApp, primero toca ⋮ y elige «Abrir en Chrome».";
+  return (
+    <Card style={{ padding: 14, marginBottom: 18, border: `1.5px solid ${C.green}`, display: "grid", gap: 12 }}>
+      <div data-tarjeta-instalar style={{ display: "flex", gap: 12, alignItems: "center" }}>
+        <img src="./icono-192.png" alt="" width={48} height={48} style={{ borderRadius: 12, flexShrink: 0 }} />
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontWeight: 700 }}>{celular ? "Instala GolfBuddy en tu celular" : "Instala GolfBuddy en este computador"}</div>
+          <div style={{ fontSize: 13, color: "#7a8780", lineHeight: 1.45, marginTop: 2 }}>
+            Ábrela desde un ícono, a pantalla completa, como cualquier app. No pasa por la tienda ni ocupa espacio.
+          </div>
+        </div>
+      </div>
+      {verPasos && !avisoInstalar && (
+        <div style={{ background: C.cream, borderRadius: 12, padding: "12px 14px" }}>
+          <ol style={{ margin: 0, paddingLeft: 20, display: "grid", gap: 8, fontSize: 14, lineHeight: 1.5 }}>
+            {pasos.map((p, i) => <li key={i}>{p}</li>)}
+          </ol>
+          <div style={{ fontSize: 12.5, color: "#6b7a72", marginTop: 10, lineHeight: 1.5 }}>{nota}</div>
+        </div>
+      )}
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+        {avisoInstalar
+          ? <Btn onClick={instalar}>Instalar</Btn>
+          : !verPasos && <Btn onClick={() => setVerPasos(true)}>Ver cómo instalarla</Btn>}
+        <Btn variant="ghost" onClick={ahoraNo}>Ahora no</Btn>
+      </div>
+    </Card>
+  );
+}
+
 function SubscriptionView({ me, onSetPlan, myOwnedCommunities, onToggleCommunityPro }) {
   const pro = userIsPro(me);
   const Plan = ({ title, price, features, active, cta, onClick, tone }) => (
@@ -6153,7 +6271,8 @@ export default function App() {
   // la contraseña nueva (aunque la sesión ya esté abierta por el enlace).
   if (recuperando) return <NuevaPassword onListo={() => { setRecuperando(false); limpiarHash(); }} />;
   if (!ready) return <div style={{ minHeight: 400, display: "grid", placeItems: "center", color: C.green }}>Cargando…</div>;
-  if (!me) return <div style={{ fontFamily: "'Spline Sans',sans-serif" }}><Auth onAuth={login} players={players} setPlayers={setPlayers} /></div>;
+  // En columna, para que el fondo verde de la pantalla de entrar llegue hasta abajo.
+  if (!me) return <div style={{ fontFamily: "'Spline Sans',sans-serif", display: "flex", flexDirection: "column" }}><Auth onAuth={login} players={players} setPlayers={setPlayers} /></div>;
 
   const myCommunitiesList = communities.filter((c) => c.members.includes(me.id) || c.admin === me.id);
   const myCommunities = myCommunitiesList.length ? myCommunitiesList : communities;
@@ -6205,7 +6324,7 @@ export default function App() {
     return (
       <div style={{ background: fondo, color: texto, padding: "9px 14px", fontSize: 13.5, fontWeight: 600,
         display: "flex", alignItems: "center", justifyContent: "center", gap: 12, flexWrap: "wrap",
-        fontFamily: "'Spline Sans',sans-serif", position: "sticky", top: 0, zIndex: 25 }}>
+        fontFamily: "'Spline Sans',sans-serif", position: "sticky", top: "env(safe-area-inset-top, 0px)", zIndex: 25 }}>
         {hayFallo ? (
           <>
             <span>⚠️ No se pudo guardar en la nube ({sync.fallidas} {sync.fallidas === 1 ? "cambio" : "cambios"}). Lo anotado sigue en este celular.</span>
@@ -6228,7 +6347,7 @@ export default function App() {
     if (!CLOUD || !sync.subiendoLento || sync.fallidas > 0) return null;
     return (
       <div aria-live="polite" style={{ position: "fixed", left: "50%", transform: "translateX(-50%)",
-        bottom: isMobile ? 76 : 18, zIndex: 30, background: "#143b2c", color: C.lime,
+        bottom: isMobile ? "calc(76px + env(safe-area-inset-bottom, 0px))" : 18, zIndex: 30, background: "#143b2c", color: C.lime,
         padding: "7px 15px", borderRadius: 999, fontSize: 12.5, fontWeight: 700, pointerEvents: "none",
         boxShadow: "0 6px 18px rgba(0,0,0,.22)", fontFamily: "'Spline Sans',sans-serif" }}>⏳ Guardando…</div>
     );
@@ -6252,8 +6371,9 @@ export default function App() {
     <div style={{ fontFamily: "'Spline Sans',sans-serif", color: C.ink, background: C.cream, minHeight: "100%" }}>
       <AvisosBarra />
       <AvisoGuardando />
-      {/* TOP BAR */}
-      <div style={{ background: C.greenDeep, padding: isMobile ? "10px 14px" : "12px 20px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, position: "sticky", top: 0, zIndex: 20 }}>
+      {/* TOP BAR. Se queda pegada arriba, justo debajo de la hora y la batería
+          cuando la app está instalada en un iPhone (en el resto, eso mide 0). */}
+      <div style={{ background: C.greenDeep, padding: isMobile ? "10px 14px" : "12px 20px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, position: "sticky", top: "env(safe-area-inset-top, 0px)", zIndex: 20 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 22, flexWrap: "wrap" }}>
           <div style={{ fontFamily: "'Fraunces',serif", fontWeight: 900, fontSize: 24, color: C.cream, letterSpacing: -.5 }}>Golf<span style={{ color: C.gold }}>Buddy</span></div>
           {!isMobile && (
@@ -6308,9 +6428,13 @@ export default function App() {
                 })}
               </div>
             )}
+            <TarjetaInstalar />
             <div style={{ background: `linear-gradient(135deg, ${C.green}, ${C.greenDeep})`, borderRadius: 22, padding: "34px 30px", color: C.cream, position: "relative", overflow: "hidden", marginBottom: 24 }}>
-              <div style={{ position: "absolute", right: -40, top: -40, width: 220, height: 220, borderRadius: 999, border: `2px solid rgba(200,230,160,.18)` }} />
-              <div style={{ position: "absolute", right: 10, bottom: -60, width: 180, height: 180, borderRadius: 999, border: `2px solid rgba(212,168,67,.22)` }} />
+              {/* Círculos de adorno: solo se ven. Sin pointerEvents "none" se
+                  quedaban con los toques y en el celular la mitad derecha de
+                  "Mis comunidades" no respondía. */}
+              <div style={{ position: "absolute", right: -40, top: -40, width: 220, height: 220, borderRadius: 999, border: `2px solid rgba(200,230,160,.18)`, pointerEvents: "none" }} />
+              <div style={{ position: "absolute", right: 10, bottom: -60, width: 180, height: 180, borderRadius: 999, border: `2px solid rgba(212,168,67,.22)`, pointerEvents: "none" }} />
               <div style={{ fontFamily: "'Fraunces'", fontWeight: 900, fontSize: 34, lineHeight: 1.05, maxWidth: 560 }}>Bienvenido, {me.name}.</div>
               <div style={{ color: C.lime, marginTop: 10, maxWidth: 540, fontSize: 15.5 }}>Calcula resultados del modo <b>Machetero</b>: concursos por equipo y por evento, tokens, Carry Over y Bye — todo automático.</div>
               <div style={{ display: "flex", gap: 10, marginTop: 20, flexWrap: "wrap" }}>
