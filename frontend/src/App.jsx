@@ -1624,7 +1624,9 @@ function Field({ label, children, hint }) {
     {hint && <span style={{ display: "block", fontSize: 12, color: "#7a8780", marginTop: 5 }}>{hint}</span>}
   </label>;
 }
-const inputStyle = { width: "100%", boxSizing: "border-box", padding: "11px 13px", borderRadius: 10, border: `1.5px solid ${C.line}`, background: "#fff", fontFamily: "'Spline Sans',sans-serif", fontSize: 15, color: C.ink, outline: "none" };
+/* Letra de 16 px en todos los campos: con una más chica, el iPhone se acerca
+   (zoom) cada vez que se toca uno y después hay que alejar con los dedos. */
+const inputStyle = { width: "100%", boxSizing: "border-box", padding: "11px 13px", borderRadius: 10, border: `1.5px solid ${C.line}`, background: "#fff", fontFamily: "'Spline Sans',sans-serif", fontSize: 16, color: C.ink, outline: "none" };
 /* Los campos de fecha en el iPhone traen el estilo nativo de Safari: se hacen
    más anchos que el resto (se salen del recuadro), más altos y con el texto
    centrado. Se les apaga esa apariencia para que midan igual que los demás. */
@@ -2140,6 +2142,35 @@ function TeeDraw({ g, players, onDraw, canDraw }) {
   );
 }
 
+/* Lo que quedó escrito en una casilla de golpes → el score (1 a 15), "" si
+   quedó vacía, o null si hay que ignorar la tecla.
+   Escribir ENCIMA de un número lo reemplaza: si la casilla tenía 4 y se toca
+   el 5, el texto queda "45" (o "54"), y antes eso se convertía en 15. Ahora
+   vale el número nuevo. Un 10 sigue saliendo de "1" y "0", porque 10 es un
+   score posible. Un 0 no es un score: se ignora. */
+function leerGolpes(texto, anterior) {
+  let d = String(texto ?? "").replace(/[^0-9]/g, "");
+  const prev = anterior === "" || anterior == null ? "" : String(anterior);
+  if (d.length > 2 || (d !== "" && parseInt(d, 10) > 15)) {
+    if (prev && d.startsWith(prev)) d = d.slice(prev.length);
+    else if (prev && d.endsWith(prev)) d = d.slice(0, d.length - prev.length);
+    d = d.slice(-2);
+    if (parseInt(d, 10) > 15) d = d.slice(-1);
+  }
+  if (d === "") return "";
+  const n = parseInt(d, 10);
+  if (!n) return null;
+  return Math.min(15, n);
+}
+/* Al tocar una casilla con un número, queda marcado entero: lo que se escribe
+   lo reemplaza. El retraso es para el iPhone, que si no pone el cursor
+   después de marcar. */
+const marcarAlTocar = (e) => {
+  const el = e.target;
+  if (el.readOnly) return;
+  setTimeout(() => { try { el.setSelectionRange(0, el.value.length); } catch {} }, 0);
+};
+
 /* Entrada de scores hoyo por hoyo, en el orden de salida del grupo. */
 function HoleByHole({ course, start, playerList, scores, rulePct, onSet, multiStroke = false, readOnly = false }) {
   const order = playOrder(start);
@@ -2163,11 +2194,12 @@ function HoleByHole({ course, start, playerList, scores, rulePct, onSet, multiSt
     setVal(pid, next);
   };
   const typed = (pid) => (e) => {
-    const clean = e.target.value.replace(/[^0-9]/g, "").slice(0, 2);
-    setVal(pid, clean === "" ? "" : Math.min(15, Math.max(1, parseInt(clean, 10))));
+    const v = leerGolpes(e.target.value, (scores[pid] || [])[h]);
+    if (v !== null) setVal(pid, v);
   };
 
-  const stepBtn = { border: `1.5px solid ${C.line}`, background: "#fff", color: C.green, cursor: "pointer", borderRadius: 12, width: 46, height: 46, fontSize: 22, fontWeight: 800, lineHeight: 1 };
+  // touchAction: dos toques rápidos al + no hacen zoom en el iPhone.
+  const stepBtn = { border: `1.5px solid ${C.line}`, background: "#fff", color: C.green, cursor: "pointer", borderRadius: 12, width: 46, height: 46, fontSize: 22, fontWeight: 800, lineHeight: 1, touchAction: "manipulation" };
 
   return (
     <div>
@@ -2226,8 +2258,8 @@ function HoleByHole({ course, start, playerList, scores, rulePct, onSet, multiSt
                   </div>
                 </div>
                 {!readOnly && <button style={stepBtn} onClick={() => bump(p.id, -1)} aria-label="menos">−</button>}
-                <input value={v ?? ""} onChange={typed(p.id)} readOnly={readOnly} inputMode="numeric" pattern="[0-9]*" placeholder="·" style={{
-                  width: 56, height: 46, textAlign: "center", fontSize: 22, fontWeight: 800, fontFamily: "'Spline Sans'",
+                <input value={v ?? ""} onChange={typed(p.id)} onFocus={marcarAlTocar} readOnly={readOnly} inputMode="numeric" pattern="[0-9]*" placeholder="·" style={{
+                  width: 56, height: 46, textAlign: "center", fontSize: 22, fontWeight: 800, fontFamily: "'Spline Sans'", touchAction: "manipulation",
                   border: `1.5px solid ${v === "" || v == null ? C.line : C.green}`, borderRadius: 12, outline: "none",
                   background: readOnly ? "transparent" : "#fff", color: v != null && v !== "" && v < course.pars[h] ? "#3fa46a" : v != null && v !== "" && v > course.pars[h] ? C.red : C.ink }} />
                 {!readOnly && <button style={stepBtn} onClick={() => bump(p.id, 1)} aria-label="más">+</button>}
@@ -4294,9 +4326,11 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
                   {g.playerIds.map((pid) => (
                     <React.Fragment key={pid}>
                       <div style={{ padding: "6px 10px", fontWeight: 600, fontSize: 13, background: C.cream, borderTop: `1px solid ${C.line}`, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{resolveName(pid, players)}</div>
+                      {/* Letra de 16 px: con una más chica el iPhone se acerca (zoom) al tocar la casilla. */}
                       {Array.from({ length: 18 }, (_, h) => (
-                        <input key={h} value={(g.scores[pid] || [])[h] ?? ""} inputMode="numeric" pattern="[0-9]*" readOnly={!canEdit} onChange={(e) => setGroupScore(g.id, pid, h, e.target.value.replace(/[^0-9]/g, "") === "" ? "" : parseInt(e.target.value.replace(/[^0-9]/g, "")))}
-                          style={{ border: `1px solid ${C.line}`, textAlign: "center", fontFamily: "'Spline Sans'", fontSize: 14, padding: "6px 0", outline: "none", background: canEdit ? "#fff" : C.cream, minWidth: 30 }} />
+                        <input key={h} value={(g.scores[pid] || [])[h] ?? ""} inputMode="numeric" pattern="[0-9]*" readOnly={!canEdit} onFocus={marcarAlTocar}
+                          onChange={(e) => { const v = leerGolpes(e.target.value, (g.scores[pid] || [])[h]); if (v !== null) setGroupScore(g.id, pid, h, v); }}
+                          style={{ border: `1px solid ${C.line}`, textAlign: "center", fontFamily: "'Spline Sans'", fontSize: 16, padding: "6px 0", outline: "none", background: canEdit ? "#fff" : C.cream, minWidth: 30, width: "100%", boxSizing: "border-box", touchAction: "manipulation" }} />
                       ))}
                     </React.Fragment>
                   ))}
@@ -4390,7 +4424,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
                 {puedeCambiarAnotador && (
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
                     <span style={{ fontSize: 12, fontWeight: 700, color: "#7a8780", textTransform: "uppercase", letterSpacing: .3 }}>Anota</span>
-                    <select style={{ ...inputStyle, width: "auto", padding: "6px 10px", marginBottom: 0, fontSize: 13 }}
+                    <select style={{ ...inputStyle, width: "auto", padding: "6px 10px", marginBottom: 0 }}
                       value={anotadorValido(g) ? g.scorerId : ""} onChange={(e) => setGroup(g.id, { scorerId: e.target.value || null })}>
                       {!anotadorValido(g) && <option value="">Elegir…</option>}
                       {anotadoresPosibles(g).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
@@ -5546,7 +5580,7 @@ function CourseEditor({ course, onCancel, onSave }) {
   };
 
   const cell = { border: `1px solid ${C.line}`, padding: 0, textAlign: "center", minWidth: 34 };
-  const numInput = { width: "100%", boxSizing: "border-box", border: "none", textAlign: "center", padding: "7px 0", fontFamily: "'Spline Sans'", fontSize: 14, outline: "none", background: "transparent" };
+  const numInput = { width: "100%", boxSizing: "border-box", border: "none", textAlign: "center", padding: "7px 0", fontFamily: "'Spline Sans'", fontSize: 16, outline: "none", background: "transparent" };
 
   return (
     <div>

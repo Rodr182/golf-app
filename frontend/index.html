@@ -10,6 +10,8 @@
       html, body, #root { min-height: 100%; }
       body { margin: 0; -webkit-font-smoothing: antialiased; }
       input, select, button { font: inherit; }
+      /* Dos toques rápidos a un botón o casilla no acercan la pantalla (iPhone). */
+      a, button, input, select, textarea, label { touch-action: manipulation; }
     </style>
   </head>
   <body>
