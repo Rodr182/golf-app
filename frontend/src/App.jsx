@@ -1400,6 +1400,28 @@ const localStore = {
    Así el anotador del grupo 1 no borra lo del grupo 3. */
 function mergeEventPair(pref, other) {
   const merged = { ...other, ...pref };
+  /* En qué grupo va cada uno, según el último cambio (ver EN QUÉ GRUPO JUEGA
+     CADA UNO, más abajo): jugador por jugador, vale el sello más nuevo. Si a la
+     copia que manda le faltaba alguno, o lo traía sin haber movido al jugador (o
+     a la otra, estando empatadas), la que sale de aquí vale más que las dos: así
+     el cambio también le llega al celular que no lo tenía, aunque siga con la
+     versión anterior de la app. */
+  const lugarAt = { ...(pref.lugarAt || {}) };
+  const masNuevos = (de, que) => Object.keys(de || {}).filter((pid) => !(que || {})[pid] || que[pid].t < de[pid].t);
+  const leFaltan = masNuevos(other.lugarAt, pref.lugarAt);
+  leFaltan.forEach((pid) => (lugarAt[pid] = other.lugarAt[pid]));
+  const empate = (pref._rev || 0) === (other._rev || 0);
+  const haySellos = Object.keys(lugarAt).length > 0;
+  // ¿Quedó alguien en la lista de un grupo que no es el suyo? (Solo las listas: los
+  // golpes de más que arrastre la versión anterior no molestan, y si contaran, esos
+  // celulares y los nuevos se estarían corrigiendo sin parar.)
+  const sinMover = (ev) => Object.entries(lugarAt).some(([pid, l]) => {
+    const esta = (ev.groups || []).filter((g) => (g.playerIds || []).includes(pid)).map((g) => g.id);
+    if (l.g == null) return esta.length > 0;
+    return (esta.length !== 1 || esta[0] !== l.g) && [pref, other].some((e) => (e.groups || []).some((g) => g.id === l.g));
+  });
+  if (leFaltan.length || sinMover(pref) || (empate && (masNuevos(pref.lugarAt, other.lugarAt).length || sinMover(other)))) merged._rev = (pref._rev || 0) + 1;
+  if (haySellos) merged.lugarAt = lugarAt;
   // Inscritos: se unen los dos celulares en vez de que gane el último que
   // escribió, para no perder a quien se inscribió desde otro teléfono. Cada
   // alta y cada baja lleva su hora; sobrevive la más reciente de las dos, así
@@ -1415,7 +1437,10 @@ function mergeEventPair(pref, other) {
   [...(pref.registered || []), ...(other.registered || [])].forEach((id) => { if (!orden.includes(id)) orden.push(id); });
   const pos = {}; orden.forEach((id, i) => (pos[id] = i));
   const inscrito = (id) => {
-    const alta = merged.regAt[id], baja = merged.unregAt[id];
+    const baja = merged.unregAt[id], enGrupo = lugarAt[id] && lugarAt[id].g != null ? lugarAt[id].t : null;
+    // Si después de la baja alguien lo puso en un grupo, está jugando: vale eso.
+    if (baja != null && enGrupo != null && enGrupo > baja) return true;
+    const alta = merged.regAt[id];
     if (alta == null) return baja == null;      // evento viejo, sin sellos: se respeta la lista
     return baja == null || baja < alta;         // se volvió a inscribir después de la baja
   };
@@ -1458,8 +1483,10 @@ function mergeEventPair(pref, other) {
        hoyo mientras se sorteaba): se trae con su hora y quién lo hizo. */
     const sorteoGvG = (g.fueraGvG && g.fueraGvG.length) || !(og.fueraGvG && og.fueraGvG.length) ? {}
       : { fueraGvG: og.fueraGvG, fueraGvGEl: og.fueraGvGEl, fueraGvGPor: og.fueraGvGPor };
+    // Y el anotador: si se designó a otro mientras alguien más anotaba, vale el último.
+    const anota = (og.scorerAt || 0) > (g.scorerAt || 0) ? { scorerId: og.scorerId, scorerAt: og.scorerAt } : {};
     return { ...g, scores, hcps, ...(Object.keys(hcpsAt).length ? { hcpsAt } : {}),
-      drawnOrder: g.drawnOrder || og.drawnOrder || null, drawnMode: g.drawnMode || og.drawnMode || null, ...sorteoGvG };
+      drawnOrder: g.drawnOrder || og.drawnOrder || null, drawnMode: g.drawnMode || og.drawnMode || null, ...sorteoGvG, ...anota };
   });
   /* Un grupo que existe solo en el OTRO celular se perdía: la lista de grupos
      salía entera del que tenía el _rev más alto. Si ese grupo ya tiene golpes
@@ -1467,7 +1494,23 @@ function mergeEventPair(pref, other) {
      vacío no se arrastra, para que borrar un grupo siga funcionando. */
   const conScores = (g) => Object.values((g && g.scores) || {}).some((a) => (a || []).some((v) => v !== "" && v != null));
   const yaEstan = new Set(merged.groups.map((g) => g.id));
-  (other.groups || []).forEach((og) => { if (!yaEstan.has(og.id) && conScores(og)) merged.groups.push(og); });
+  // Con sellos: tampoco se arrastra un grupo del que ya se fueron todos, y sí se
+  // trae uno recién armado al que alguien pasó (aunque todavía no tenga golpes).
+  const seFueron = (og) => haySellos && (og.playerIds || []).every((p) => lugarAt[p] && lugarAt[p].g !== og.id);
+  const loEsperan = (og) => Object.values(lugarAt).some((l) => l.g === og.id);
+  (other.groups || []).forEach((og) => { if (!yaEstan.has(og.id) && ((conScores(og) && !seFueron(og)) || loEsperan(og))) merged.groups.push(og); });
+  if (haySellos) {
+    merged.groups = ubicarEnGrupos(merged.groups, lugarAt).sort((a, b) => a.id - b.id).map((g) => {
+      // Si cambió quiénes juegan, vale el sorteo (de parejas o de Grupos vs.
+      // Grupos) que se hizo con los que quedaron, esté en el celular que esté.
+      const og = oGroups[g.id]; if (!og) return g;
+      const son = (l, n) => !!l && l.length > 0 && l.length === n && l.every((id) => g.playerIds.includes(id));
+      const n = g.playerIds.length;
+      return { ...g,
+        ...(!son(g.drawnOrder, n) && son(og.drawnOrder, n) ? { drawnOrder: og.drawnOrder, drawnMode: og.drawnMode } : {}),
+        ...(!son(g.fueraGvG, n - 3) && son(og.fueraGvG, n - 3) ? { fueraGvG: og.fueraGvG, fueraGvGEl: og.fueraGvGEl, fueraGvGPor: og.fueraGvGPor } : {}) };
+    });
+  }
   return merged;
 }
 function mergeEvents(localList, remoteList) {
@@ -1476,11 +1519,114 @@ function mergeEvents(localList, remoteList) {
   const out = (localList || []).map((le) => {
     seen.add(le.id);
     const re = rIdx[le.id];
-    if (!re) return le;
+    if (!re) return alDia(le);
     return (le._rev || 0) >= (re._rev || 0) ? mergeEventPair(le, re) : mergeEventPair(re, le);
   });
-  (remoteList || []).forEach((re) => { if (re && !seen.has(re.id)) out.push(re); });
+  (remoteList || []).forEach((re) => { if (re && !seen.has(re.id)) out.push(alDia(re)); });
   return out;
+}
+/* Un evento que llega de un solo lado (al abrir la app) también se acomoda según
+   sus sellos: lo pudo haber guardado un celular con la versión anterior, que no
+   los entiende y volvía a poner en el grupo a quien ya no juega. */
+function alDia(ev) {
+  if (!ev.lugarAt) return ev;
+  const groups = ubicarEnGrupos(ev.groups || [], ev.lugarAt);
+  return groups === ev.groups ? ev : { ...ev, groups };
+}
+/* ---- EN QUÉ GRUPO JUEGA CADA UNO ----
+   Con la fecha ya en juego se puede sacar a quien no llegó, pasar a alguien a
+   otro grupo o cambiarlo por otro, mientras los demás celulares siguen anotando.
+   Cada golpe anotado sube el _rev del evento, así que la lista de jugadores de un
+   grupo salía casi siempre del celular que estaba anotando —el que todavía no se
+   había enterado del cambio— y el que no llegó volvía a aparecer.
+   Ahora cada cambio queda sellado en el evento, jugador por jugador:
+     lugarAt: { id: { g: su grupo (null si no juega), t: la hora, de: de cuál salió } }
+   Los sellos aparecen recién cuando se cambia a alguien con golpes ya anotados (o
+   con la fecha en juego). Una fecha sin sellos se fusiona igual que siempre. */
+const hayGolpes = (tarjeta) => (tarjeta || []).some((v) => v !== "" && v != null);
+const conGente = (ev) => (ev.groups || []).filter((g) => (g.playerIds || []).length > 0);
+/* Deja a cada jugador en el grupo que dice su sello, con todo lo suyo: sus golpes
+   y su hándicap de hoy, estén en el grupo que estén. Quien no juega sale de la
+   lista, pero lo que tuviera anotado se queda guardado por si vuelve. No toca a
+   nadie más, y si ya está todo en su sitio devuelve los mismos grupos. */
+function ubicarEnGrupos(groups, lugarAt) {
+  const sellos = Object.entries(lugarAt || {}).sort((a, b) => a[1].t - b[1].t || (a[0] < b[0] ? -1 : 1));
+  return sellos.reduce((lista, [pid, sello]) => {
+    const suyo = sello.g == null ? null : lista.find((g) => g.id === sello.g);
+    if (sello.g != null && !suyo) return lista;               // ese grupo ya no está: se queda donde estaba
+    const juegaEn = (g) => (g.playerIds || []).includes(pid);
+    const loSuyo = (g) => !!(g.scores || {})[pid] || (g.hcps || {})[pid] != null;
+    const otros = lista.filter((g) => g !== suyo && (juegaEn(g) || (suyo && loSuyo(g))));
+    // Si anotaba el grupo del que salió, ya no (salvo que lo designaran después de salir).
+    const dejaDeAnotar = (g) => g !== suyo && g.scorerId === pid && (juegaEn(g) || sello.de === g.id) && !((g.scorerAt || 0) > sello.t);
+    if (!otros.length && (!suyo || juegaEn(suyo)) && !lista.some(dejaDeAnotar)) return lista;   // ya está todo en su sitio
+    let entra = null;
+    if (suyo) {
+      const tarjetas = [suyo, ...otros].map((g) => (g.scores || {})[pid]).filter(hayGolpes);
+      // Hoyo por hoyo: vale lo anotado en su grupo de ahora, y lo que falte sale del anterior.
+      const golpes = Array.from({ length: 18 }, (_, h) => { const t = tarjetas.find((x) => x[h] !== "" && x[h] != null); return t ? t[h] : ""; });
+      const conHcp = [suyo, ...otros].filter((g) => (g.hcps || {})[pid] != null)
+        .sort((a, b) => ((b.hcpsAt || {})[pid] || 0) - ((a.hcpsAt || {})[pid] || 0))[0];
+      const hora = conHcp && (conHcp.hcpsAt || {})[pid];
+      entra = { ...suyo, playerIds: juegaEn(suyo) ? suyo.playerIds : [...(suyo.playerIds || []), pid],
+        ...(tarjetas.length ? { scores: { ...(suyo.scores || {}), [pid]: golpes } } : {}),
+        ...(conHcp ? { hcps: { ...(suyo.hcps || {}), [pid]: conHcp.hcps[pid] } } : {}),
+        ...(hora != null ? { hcpsAt: { ...(suyo.hcpsAt || {}), [pid]: hora } } : {}) };
+    }
+    const sinEl = (o) => { const x = { ...(o || {}) }; delete x[pid]; return x; };
+    return lista.map((g) => {
+      if (g === suyo) return entra;
+      const anotador = dejaDeAnotar(g) ? { scorerId: null } : {};
+      if (!otros.includes(g)) return dejaDeAnotar(g) ? { ...g, ...anotador } : g;
+      return { ...g, playerIds: (g.playerIds || []).filter((x) => x !== pid), ...anotador,
+        ...(suyo ? { scores: sinEl(g.scores), hcps: sinEl(g.hcps), ...(g.hcpsAt ? { hcpsAt: sinEl(g.hcpsAt) } : {}) } : {}) };
+    });
+  }, groups || []);
+}
+/* Cambia de grupo a uno o varios jugadores: `cambios` = { id: grupo }, o null para
+   quien no juega. Devuelve lo que hay que guardar en el evento.
+   - hcpDe(id): hándicap de quien entra por primera vez
+   - anotadorDe(grupo): quién anota si salió el que anotaba (sin esto, queda por elegir)
+   - sellar: guardar el sello aunque todavía no haya golpes (la fecha ya se juega) */
+function cambiarDeGrupo(ev, cambios, { ahora = Date.now(), hcpDe = null, anotadorDe = null, sellar = false } = {}) {
+  const antes = ev.groups || [];
+  const lugarAt = { ...(ev.lugarAt || {}) };
+  const conSellos = sellar || Object.keys(lugarAt).length > 0 || antes.some((g) => Object.values(g.scores || {}).some(hayGolpes));
+  Object.entries(cambios).forEach(([pid, gid]) => {
+    const estaba = antes.find((g) => (g.playerIds || []).includes(pid));
+    // La hora nunca retrocede: el reloj de otro celular puede ir adelantado.
+    lugarAt[pid] = { g: gid, t: Math.max(ahora, ((lugarAt[pid] || {}).t || 0) + 1), ...(estaba && estaba.id !== gid ? { de: estaba.id } : {}) };
+  });
+  const groups = ubicarEnGrupos(antes, lugarAt).map((g) => {
+    const previo = antes.find((x) => x.id === g.id);
+    if (g === previo || JSON.stringify(previo.playerIds) === JSON.stringify(g.playerIds)) return g;
+    const hcps = { ...(g.hcps || {}) }, hcpsAt = { ...(g.hcpsAt || {}) };
+    g.playerIds.forEach((pid) => { if (hcpDe && (hcps[pid] == null || hcps[pid] === "")) { hcps[pid] = hcpDe(pid); hcpsAt[pid] = ahora; } });
+    // Cambió quiénes juegan: el sorteo de parejas (y el de Grupos vs. Grupos) queda sin efecto.
+    return { ...g, hcps, hcpsAt, drawnOrder: null, drawnMode: null, fueraGvG: null,
+      ...(!g.scorerId && (previo.scorerId || anotadorDe) ? { scorerId: anotadorDe && g.playerIds.length ? anotadorDe(g) : null, scorerAt: ahora } : {}) };
+  });
+  return conSellos ? { groups, lugarAt } : { groups };
+}
+/* No llegó: sale de su grupo y de los inscritos. Nada de lo que anotaron los demás
+   se toca. `falto` lo deja a la vista en la fecha, con cómo volver a ponerlo. */
+function noLlego(ev, pid, opciones = {}) {
+  const ahora = opciones.ahora || Date.now();
+  const invitado = (ev.guests || []).find((g) => g.id === pid);
+  const { groups, lugarAt } = cambiarDeGrupo(ev, { [pid]: null }, { ...opciones, ahora, sellar: true });
+  return { groups, lugarAt: { ...lugarAt, [pid]: { ...lugarAt[pid], falto: true, ...(invitado ? { invitado } : {}) } },
+    registered: (ev.registered || []).filter((x) => x !== pid),
+    unregAt: { ...(ev.unregAt || {}), [pid]: Math.max(ahora, ((ev.regAt || {})[pid] || 0) + 1) },
+    guests: (ev.guests || []).filter((g) => g.id !== pid) };
+}
+/* Al final sí llegó (o se sacó al que no era): vuelve al grupo de donde salió. */
+function siLlego(ev, pid, opciones = {}) {
+  const ahora = opciones.ahora || Date.now();
+  const sello = (ev.lugarAt || {})[pid] || {};
+  return { ...cambiarDeGrupo(ev, { [pid]: sello.de }, { ...opciones, ahora, sellar: true }),
+    registered: [...(ev.registered || []).filter((x) => x !== pid), pid],
+    regAt: { ...(ev.regAt || {}), [pid]: Math.max(ahora, ((ev.unregAt || {})[pid] || 0) + 1) },
+    guests: [...(ev.guests || []).filter((g) => g.id !== pid), ...(sello.invitado ? [sello.invitado] : [])] };
 }
 /* ---- BORRADO QUE SÍ SE PROPAGA ----
    La fusión solo une: si se quitara un elemento de la lista, un celular con la
@@ -1679,17 +1825,32 @@ async function subirColeccion(k, v, intento) {
   try {
     // Los datos se reiniciaron desde el servidor: no subir el estado viejo.
     if (await epochChanged()) { window.location.reload(); return; }
-    let out = v;
+    /* Leer lo último, juntarlo con lo propio y guardar. Entre leer y guardar pasa un
+       instante, y si justo ahí guardaba otro celular se le borraba lo suyo (él creía
+       que ya estaba). Por eso solo se guarda si la fila sigue como se leyó; si no, se
+       vuelve a leer y a juntar. Si tampoco a la quinta —o si la base no lo admitiera—
+       se guarda como siempre: por cuidar esto no se deja de guardar.
+       OJO: supabase-js NO lanza excepción en un error de base de datos, lo devuelve
+       en `error`. Si no se revisa, un rechazo pasa inadvertido. */
     const merger = mergerDe(k);
-    if (merger) {
-      const { data, error } = await sb.from("collections").select("value").eq("key", k).maybeSingle();
-      if (error) throw error;
-      if (data && data.value) out = merger(v, data.value);
+    for (let vez = 1; ; vez++) {
+      let out = v, leidaEl = null;
+      if (merger) {
+        const { data, error } = await sb.from("collections").select("value,updated_at").eq("key", k).maybeSingle();
+        if (error) throw error;
+        if (data && data.value) { out = merger(v, data.value); leidaEl = data.updated_at; }
+      }
+      const guardada = new Date().toISOString();
+      if (leidaEl && vez <= 5) {
+        const { data, error } = await sb.from("collections").update({ value: out, updated_at: guardada }).eq("key", k).eq("updated_at", leidaEl).select("key");
+        if (!error && data && data.length) break;
+        if (error) vez = 5;
+        continue;
+      }
+      const { error: errUp } = await sb.from("collections").upsert({ key: k, value: out, updated_at: guardada });
+      if (errUp) throw errUp;
+      break;
     }
-    // OJO: supabase-js NO lanza excepción en un error de base de datos,
-    // lo devuelve en `error`. Si no se revisa, un rechazo pasa inadvertido.
-    const { error: errUp } = await sb.from("collections").upsert({ key: k, value: out, updated_at: new Date().toISOString() });
-    if (errUp) throw errUp;
     syncStatus.pendientes.delete(k); syncStatus.fallidas.delete(k); notifySync();
   } catch (e) {
     if (intento < REINTENTOS.length) {
@@ -1702,6 +1863,24 @@ async function subirColeccion(k, v, intento) {
       notifySync();
     }
   }
+}
+/* ¿A la nube le falta algo de lo que tiene este celular? Pasa si alguien con la
+   versión anterior de la app guardó encima, o si la subida falló y después volvió la
+   señal: aquí se ve completo y los demás no lo tienen. Solo cuenta lo que la fusión
+   siempre conserva (una versión más nueva, un cambio de grupo, un golpe): una vez
+   subido no hay motivo para insistir, y dos celulares no se contestan sin parar. */
+function faltaEnLaNube(mias, nube) {
+  const alla = {}; (nube || []).forEach((x) => { if (x && x.id != null) alla[x.id] = x; });
+  return (mias || []).some((m) => {
+    if (!m || m.id == null) return false;
+    const n = alla[m.id];
+    if (!n || (m._rev || 0) > (n._rev || 0)) return true;
+    if (Object.entries(m.lugarAt || {}).some(([pid, l]) => !(n.lugarAt || {})[pid] || n.lugarAt[pid].t < l.t)) return true;
+    return (m.groups || []).some((g) => {
+      const suyos = ((n.groups || []).find((x) => x.id === g.id) || {}).scores || {};
+      return Object.entries(g.scores || {}).some(([pid, t]) => (t || []).some((v, h) => v !== "" && v != null && !hayGolpes([(suyos[pid] || [])[h]])));
+    });
+  });
 }
 /* Reintento manual desde el aviso de la pantalla */
 function reintentarGuardado() {
@@ -2373,7 +2552,7 @@ function TeeDraw({ g, players, onDraw, canDraw }) {
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState([]);
   const n = g.playerIds.length;
-  if (n < 4) return <div style={{ fontSize: 12.5, color: "#7a8780", marginTop: 6 }}>Grupo de 3: se juega individual, sin parejas.</div>;
+  if (n < 4) return n < 3 ? null : <div style={{ fontSize: 12.5, color: "#7a8780", marginTop: 6 }}>Grupo de 3: se juega individual, sin parejas.</div>;
 
   const order = g.drawnOrder && g.drawnOrder.length === n && g.drawnOrder.every((id) => g.playerIds.includes(id)) ? g.drawnOrder : null;
   const show = spinning ? preview : order;
@@ -3113,6 +3292,107 @@ function ReglasDelEvento({ event, comunidad, cancha, players, puedeCambiar, hayS
         </div>
       )}
     </Card>
+  );
+}
+
+/* ---------------- CAMBIAR A UN JUGADOR CON LA FECHA EN JUEGO ----------------
+   Tres casos: entra otro en su lugar, no llegó y nadie lo reemplaza, o pasa a otro
+   grupo (el suyo se quedó con uno o dos). En ninguno se toca lo que ya anotaron los
+   demás, y el panel dice cómo queda todo antes de confirmar. */
+const NADIE = "nadie", AL_GRUPO = "grupo:";
+/* Un grupo que quedó con uno o dos se arregla de dos maneras, según el sitio que
+   haya: pasando a los que quedan a otros grupos (hasta 5 en cada uno) o trayendo a
+   alguien de un grupo de 4 o de 5. */
+const arreglosDe = (g, quedan, grupos) => {
+  const otros = grupos.filter((x) => x.id !== g.id);
+  return { caben: otros.reduce((s, x) => s + 5 - x.playerIds.length, 0) >= quedan, dan: otros.filter((x) => x.playerIds.length > 3) };
+};
+function CambiarJugador({ g, grupos, libre, rapida, miembros, players, meId, inicial, puedeMover, quienAnotaria, onCancelar, onConfirmar }) {
+  const [sale, setSale] = useState(inicial.sale || "");
+  const [entra, setEntra] = useState(inicial.entra || "");
+  const [invitado, setInvitado] = useState(null);  // en una ronda libre también puede entrar alguien sin cuenta
+  const caja = useRef(null);
+  // Si se abrió desde otro lado («¿No llegó? Sacarlo»), que quede a la vista.
+  useEffect(() => { if ((inicial.sale || inicial.entra) && caja.current) caja.current.scrollIntoView({ block: "center" }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const corto = nombresCortos(g.playerIds, players);
+  const enLista = (l) => (l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} y ${l[l.length - 1]}`);
+  const destinos = puedeMover ? grupos.filter((x) => x.id !== g.id && x.playerIds.length < 5) : [];
+  const destino = destinos.find((x) => AL_GRUPO + x.id === entra) || null;
+  const nadie = entra === NADIE;
+  const puedeFaltar = grupos.length > 1 || g.playerIds.length > 1;   // el único jugador de la única tarjeta no se saca: se elimina la ronda
+  const hoyos = sale ? (g.scores[sale] || []).filter((v) => v !== "" && v != null).length : 0;
+  const seFue = hoyos > 0 ? "se retira" : "no llegó";
+  const deHoyos = `${hoyos} hoyo${hoyos === 1 ? "" : "s"} anotado${hoyos === 1 ? "" : "s"}`;
+  const quedan = g.playerIds.filter((id) => id !== sale);
+  // Cómo queda el grupo si nadie entra en su lugar, y qué hay que hacer después.
+  const comoQueda = () => {
+    const n = quedan.length, nombres = enLista(quedan.map(corto));
+    if (n === 0) return `El Grupo ${g.id} se queda sin nadie y desaparece.`;
+    if (n >= 3) return `El Grupo ${g.id} sigue con ${nombres}${n === 3 ? ": con 3 se juega individual, sin parejas." : "; hay que volver a definir sus parejas."}`;
+    const { caben, dan } = arreglosDe(g, n, grupos);
+    const arreglo = [caben && `pasar a ${nombres} a otro grupo`, dan.length > 0 && `traer a alguien del Grupo ${dan.map((x) => x.id).join(" o del ")}`].filter(Boolean).join(", o ");
+    if (rapida) return grupos.some((x) => x.playerIds.length < 3) ? "La ronda sigue sin apuestas, solo tarjeta."
+      : `Ojo: con un grupo de ${n}, toda la ronda queda sin apuestas, solo tarjeta.${grupos.length > 1 ? ` Para seguir apostando hay que ${arreglo}.` : ""}`;
+    return `El Grupo ${g.id} queda con ${n} y el mínimo es 3: después ${grupos.length === 1 ? "tendrá que entrar alguien más" : `${puedeMover ? "hay" : "quien organiza tiene"} que ${arreglo}`}.`;
+  };
+  const anotaria = g.scorerId === sale && quedan.length > 0 && entra ? quienAnotaria(nadie || destino ? quedan : [entra, ...quedan], nadie || destino ? null : entra) : null;
+  const pastilla = { border: `1.5px solid ${C.line}`, cursor: "pointer", borderRadius: 999, padding: "8px 13px", fontWeight: 600, fontSize: 13, background: "#fff", color: C.ink, fontFamily: "'Spline Sans',sans-serif" };
+  return (
+    <div ref={caja} data-cambio={g.id} style={{ marginTop: 10, padding: "10px 12px", background: C.cream, borderRadius: 12, border: `1.5px dashed ${C.redSoft}` }}>
+      <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 8 }}>↔ Cambiar jugador del Grupo {g.id}</div>
+      <div style={{ display: "grid", gridTemplateColumns: libre ? "minmax(0,1fr)" : "repeat(auto-fit, minmax(200px, 1fr))", columnGap: 10 }}>
+        <Field label="Sale">
+          <select data-sale style={{ ...inputStyle, padding: "8px 10px" }} value={sale} onChange={(e) => setSale(e.target.value)}>
+            <option value="">Elegir…</option>
+            {g.playerIds.map((pid) => <option key={pid} value={pid}>{resolveName(pid, players)}</option>)}
+          </select>
+        </Field>
+        {/* En una comunidad entra otro miembro. En una ronda libre no hay miembros:
+            se busca a cualquiera con cuenta, o se pone un invitado. */}
+        {!libre ? (
+          <Field label="Entra">
+            <select data-quien-entra style={{ ...inputStyle, padding: "8px 10px" }} value={entra} onChange={(e) => setEntra(e.target.value)}>
+              <option value="">Elegir…</option>
+              {puedeFaltar && <option value={NADIE}>Nadie: {seFue}</option>}
+              {destinos.map((x) => <option key={x.id} value={AL_GRUPO + x.id}>Nadie: pasa al Grupo {x.id}</option>)}
+              {miembros.length > 0 && <optgroup label="Otro miembro">{miembros.map((pid) => <option key={pid} value={pid}>{resolveName(pid, players)}</option>)}</optgroup>}
+            </select>
+          </Field>
+        ) : entra ? (
+          <div data-entra style={{ fontSize: 14, marginBottom: 14 }}>
+            Entra <b>{nadie ? `nadie: ${seFue}` : destino ? `nadie: pasa al Grupo ${destino.id}` : invitado ? `🎟️ ${invitado.name}` : resolveName(entra, players)}</b>{" "}
+            <button type="button" onClick={() => { setEntra(""); setInvitado(null); }} style={{ ...enlaceStyle, marginLeft: 6 }}>Elegir a otro</button>
+          </div>
+        ) : (
+          <div style={{ marginBottom: 14 }}>
+            <BuscadorJugador etiqueta="Entra" lista={cuentasParaBuscar(players)} meId={meId}
+              ocupado={(id) => (grupos.some((x) => x.playerIds.includes(id)) ? "ya está jugando" : "")}
+              onElegir={(j) => setEntra(j.id)}
+              onInvitado={(nombre) => { const inv = { id: "eguest" + Date.now(), name: nombre, guest: true }; setInvitado(inv); setEntra(inv.id); }} />
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+              {puedeFaltar && <button type="button" data-nadie style={pastilla} onClick={() => setEntra(NADIE)}>Nadie: {seFue}</button>}
+              {destinos.map((x) => <button key={x.id} type="button" data-al-grupo={x.id} style={pastilla} onClick={() => setEntra(AL_GRUPO + x.id)}>Nadie: pasa al Grupo {x.id}</button>)}
+            </div>
+          </div>
+        )}
+      </div>
+      {sale && (nadie || destino) && (
+        <div data-como-queda style={{ fontSize: 12.5, lineHeight: 1.5, color: "#5c6b63", marginBottom: 10 }}>
+          {destino && <>{corto(sale)} pasa al Grupo {destino.id} con {hoyos === 18 ? "su tarjeta completa y " : hoyos ? `${hoyos === 1 ? "su" : "sus"} ${deHoyos} y ` : ""}su hándicap de hoy; ahí serán {destino.playerIds.length + 1}{destino.playerIds.length >= 3 ? ", con parejas por definir" : ""}. </>}
+          {comoQueda()} <b style={{ color: C.green }}>Lo que ya anotaron los demás no se toca.</b>
+        </div>
+      )}
+      {sale && entra && !destino && hoyos > 0 && (
+        <div style={{ fontSize: 12.5, color: C.red, fontWeight: 600, marginBottom: 8 }}>Ojo: {resolveName(sale, players)} ya tiene {deHoyos}, que dejará{hoyos === 1 ? "" : "n"} de contar.</div>
+      )}
+      {anotaria && <div data-anotaria style={{ fontSize: 12.5, color: "#5c6b63", marginBottom: 8 }}>{corto(sale)} era quien anotaba: ahora anota <b>{resolveName(anotaria, players)}</b>{anotaria === meId ? " (tú)" : ""}.</div>}
+      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+        <Btn variant="ghost" onClick={onCancelar}>Cancelar</Btn>
+        <Btn variant="gold" disabled={!sale || !entra} onClick={() => onConfirmar({ sale, entra, destino: destino ? destino.id : null, invitado })}>
+          {sale && nadie ? `Sacar a ${corto(sale)}` : sale && destino ? `Pasar al Grupo ${destino.id}` : "Confirmar cambio"}
+        </Btn>
+      </div>
+    </div>
   );
 }
 
@@ -4371,17 +4651,15 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
   }));
   const STATUS = { inscripcion: "Inscripción abierta", grupos: "Armando grupos", jugando: "En juego", cerrado: "Cerrado" };
   const registered = event.registered || [];
-  const groups = event.groups || [];
+  // En juego, un grupo que se quedó sin nadie (a todos se los pasó a otro) ya no
+  // existe: ni se muestra ni frena la consolidación. Al armar los grupos sí se ve.
+  const groups = event.status === "jugando" ? conGente(event) : (event.groups || []);
   const [scoringGroup, setScoringGroup] = useState(null);
   const [entryMode, setEntryMode] = useState("hole"); // "hole" = hoyo por hoyo · "matrix" = tarjeta completa
   const [loanStep, setLoanStep] = useState(false);    // elección del jugador prestado al consolidar
   const [loanChoices, setLoanChoices] = useState({}); // {groupId: playerId}
   const [editHcps, setEditHcps] = useState(false);    // editor de hándicaps en la pantalla de anotación
-  const [swapFor, setSwapFor] = useState(null);       // grupo con el panel de reemplazo abierto
-  const [swapOut, setSwapOut] = useState("");
-  const [swapIn, setSwapIn] = useState("");
-  const [swapInvitado, setSwapInvitado] = useState(null); // en una ronda libre también puede entrar alguien sin cuenta
-  const cerrarCambio = () => { setSwapFor(null); setSwapOut(""); setSwapIn(""); setSwapInvitado(null); };
+  const [cambio, setCambio] = useState(null);         // panel «Cambiar jugador» abierto: { gid, sale, entra, vez }
   const [guestName, setGuestName] = useState("");     // invitado a agregar (no es de la comunidad)
   const [verIndices, setVerIndices] = useState(false);  // la tablita de índices de una fecha por vuelta
 
@@ -4440,34 +4718,23 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
     // sobrevive a que dos celulares inscriban gente a la vez
     updateEvent({ registered: [...registered, pid], regAt: { ...(event.regAt || {}), [pid]: Date.now() } });
   };
-  // Retira a un inscrito (miembro o invitado): lo saca de la lista, de su
-  // grupo si ya estaba asignado, y borra sus scores y su hándicap del día.
+  // Retira a un inscrito (miembro o invitado): lo saca de la lista y de su grupo
+  // si ya estaba asignado. Lo que anotaron los demás no se toca.
   const unregister = (pid) => {
     const name = resolveName(pid, players);
     const enGrupo = groups.some((g) => g.playerIds.includes(pid));
-    const conScores = groups.some((g) => (g.scores[pid] || []).some((v) => v !== "" && v != null));
+    const conScores = groups.some((g) => g.playerIds.includes(pid) && hayGolpes(g.scores[pid]));
+    const losDemas = hayScores ? "\n\nLo que ya anotaron los demás no se toca." : "";
     const aviso = conScores
-      ? `${name} ya tiene scores anotados. Si lo retiras se borrarán. ¿Continuar?`
-      : enGrupo ? `${name} ya está en un grupo. ¿Retirarlo del evento?` : null;
+      ? `${name} ya tiene golpes anotados, que dejarán de contar. ¿Retirarlo del evento?${losDemas}`
+      : enGrupo ? `${name} ya está en un grupo. ¿Retirarlo del evento?${losDemas}` : null;
     if (aviso && !window.confirm(aviso)) return;
-    const nuevosGrupos = groups.map((g) => {
-      if (!g.playerIds.includes(pid)) return g;
-      const hcps = { ...g.hcps }; delete hcps[pid];
-      const scores = { ...g.scores }; delete scores[pid];
-      return {
-        ...g,
-        playerIds: g.playerIds.filter((x) => x !== pid),
-        hcps, scores,
-        scorerId: g.scorerId === pid ? null : g.scorerId,
-        drawnOrder: null, drawnMode: null, fueraGvG: null, // el sorteo de parejas (y el de Grupos vs. Grupos) queda sin efecto
-      };
-    });
-    updateEvent({
-      registered: registered.filter((x) => x !== pid),
-      unregAt: { ...(event.unregAt || {}), [pid]: Date.now() },
-      guests: eventGuests.filter((g) => g.id !== pid),
-      groups: nuevosGrupos,
-    });
+    updateEvent((ev) => ({
+      ...cambiarDeGrupo(ev, { [pid]: null }),
+      registered: (ev.registered || []).filter((x) => x !== pid),
+      unregAt: { ...(ev.unregAt || {}), [pid]: Math.max(Date.now(), ((ev.regAt || {})[pid] || 0) + 1) },
+      guests: (ev.guests || []).filter((g) => g.id !== pid),
+    }));
   };
 
   // ---- grupos ----
@@ -4476,7 +4743,17 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
   const setGroup = (gid, patch) => updateEvent((ev) => ({
     groups: (ev.groups || []).map((g) => (g.id === gid ? { ...g, ...(typeof patch === "function" ? patch(g) : patch) } : g)),
   }));
-  const removeGroup = (gid) => updateEvent({ groups: groups.filter((g) => g.id !== gid) });
+  const removeGroup = (gid) => {
+    const g = groups.find((x) => x.id === gid);
+    if (g.playerIds.some((pid) => hayGolpes(g.scores[pid]))) {
+      window.alert(`El Grupo ${gid} ya tiene golpes anotados y se perderían.\n\nSi ese grupo no va, pasa a sus jugadores a otro: toca su nombre aquí y después en el otro grupo. Se llevan sus golpes.`);
+      return;
+    }
+    updateEvent((ev) => {
+      const sinGente = cambiarDeGrupo(ev, Object.fromEntries(g.playerIds.map((pid) => [pid, null])));
+      return { ...sinGente, groups: sinGente.groups.filter((x) => x.id !== gid) };
+    });
+  };
   /* Grupos al azar, con la regla de armado de la comunidad (armarGruposAlAzar).
      Cada grupo sale con los hándicaps de arranque y un anotador con cuenta:
      quien organiza, si le tocó en ese grupo; si no, el primero con cuenta que
@@ -4493,8 +4770,15 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
       const scorerId = ids.includes(me.id) ? me.id : (ids.find(tieneCuenta) || me.id);
       return { id: i + 1, start: 1, playerIds: ids, hcps, hcpsAt, scorerId, loanPlayerId: null, dropPlayerId: null, fueraGvG: null, drawnOrder: null, drawnMode: null, scores: {} };
     });
-    updateEvent({ status: "grupos", groups: nuevos, armadoAlAzar: { por: me.id, el: new Date().toISOString() } });
+    // Si antes se había cambiado a alguien a mano, ese cambio ya no vale: todos van donde salió el sorteo.
+    const antes = event.lugarAt || {};
+    const lugarAt = Object.keys(antes).length === 0 ? null : Object.fromEntries([...new Set([...Object.keys(antes), ...registered])].map((pid) =>
+      [pid, { g: (nuevos.find((g) => g.playerIds.includes(pid)) || { id: null }).id, t: Math.max(ahora, ((antes[pid] || {}).t || 0) + 1) }]));
+    updateEvent({ status: "grupos", groups: nuevos, ...(lugarAt ? { lugarAt } : {}), armadoAlAzar: { por: me.id, el: new Date().toISOString() } });
   };
+  // Se entra con el hándicap de la última fecha jugada; si nunca jugó, con el de
+  // su perfil, y recién si tampoco lo tiene, en cero.
+  const hcpDe = (pid) => hcpInicial(pid, players, tarjetas).hcp;
   // Un grupo admite hasta 5 y nadie puede estar en dos grupos a la vez.
   const cabeEnGrupo = (gid, pid) => {
     const g = groups.find((x) => x.id === gid);
@@ -4503,22 +4787,65 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
   };
   const toggleGroupPlayer = (gid, pid) => {
     if (!cabeEnGrupo(gid, pid)) return;
-    setGroup(gid, (g) => {
-      const has = g.playerIds.includes(pid);
-      const playerIds = has ? g.playerIds.filter((x) => x !== pid) : [...g.playerIds, pid];
-      const hcps = { ...g.hcps };
-      const hcpsAt = { ...(g.hcpsAt || {}) };
-      if (!has) {
-        // Entra con el hándicap de su última fecha jugada; si nunca jugó, con
-        // el de su perfil, y recién si tampoco lo tiene, en cero.
-        hcps[pid] = hcpInicial(pid, players, tarjetas).hcp;
-        hcpsAt[pid] = Date.now();
-      } else { delete hcps[pid]; delete hcpsAt[pid]; }
-      const scorerId = g.scorerId === pid && has ? null : g.scorerId;
-      // si cambia la conformación del grupo, el sorteo de parejas anterior queda sin efecto
-      return { playerIds, hcps, hcpsAt, scorerId, drawnOrder: null, drawnMode: null, fueraGvG: null };
+    updateEvent((ev) => {
+      const g = (ev.groups || []).find((x) => x.id === gid);
+      return g ? cambiarDeGrupo(ev, { [pid]: g.playerIds.includes(pid) ? null : gid }, { hcpDe }) : {};
     });
   };
+  /* ---- con la fecha en juego: cambiar a uno, sacarlo o pasarlo de grupo ---- */
+  const abrirCambio = (gid, sale = "", entra = "") => setCambio({ gid, sale, entra, vez: Date.now() });
+  // Si salió el que anotaba: quien entra en su lugar o, si no tiene cuenta, otro
+  // del grupo que tenga (o quien hace el cambio).
+  const quienAnotaria = (ids, entra) => (entra && tieneCuenta(entra) ? entra : ids.find(tieneCuenta) || me.id);
+  const otroAnota = (x) => quienAnotaria(x.playerIds);
+  const confirmarCambio = (g, { sale, entra, destino, invitado }) => {
+    const ahora = Date.now();
+    if (entra === NADIE) updateEvent((ev) => noLlego(ev, sale, { ahora, anotadorDe: otroAnota }));
+    else if (destino != null) updateEvent((ev) => cambiarDeGrupo(ev, { [sale]: destino }, { ahora, hcpDe, anotadorDe: otroAnota, sellar: true }));
+    else updateEvent((ev) => {
+      const r = cambiarDeGrupo(ev, { [sale]: null, [entra]: g.id }, { ahora, hcpDe, sellar: true, anotadorDe: (x) => quienAnotaria(x.playerIds, entra) });
+      // Ocupa el lugar de quien salió: el orden arma las parejas mientras no se sorteen.
+      const orden = ((ev.groups || []).find((x) => x.id === g.id) || g).playerIds.map((id) => (id === sale ? entra : id));
+      return { ...r, groups: r.groups.map((x) => (x.id === g.id ? { ...x, playerIds: orden } : x)),
+        // Queda inscrito con su hora: si antes se había dado de baja, sin ella la
+        // fusión con otro celular lo volvía a sacar de la lista.
+        ...((ev.registered || []).includes(entra) ? {} : { registered: [...(ev.registered || []), entra],
+          regAt: { ...(ev.regAt || {}), [entra]: Math.max(ahora, ((ev.unregAt || {})[entra] || 0) + 1) },
+          ...(invitado ? { guests: [...(ev.guests || []), invitado] } : {}) }) };
+    });
+    // Pasando a los que quedaron en un grupo corto, se sigue con el que falta.
+    const quedan = g.playerIds.filter((id) => id !== sale);
+    const despues = groups.map((x) => (x.id === destino ? { ...x, playerIds: [...x.playerIds, sale] } : x));
+    const sigue = destino != null && quedan.length > 0 && quedan.length < 3 && arreglosDe(g, quedan.length, despues).caben;
+    if (sigue) abrirCambio(g.id, quedan[0], despues.find((x) => x.id === destino).playerIds.length < 5 ? AL_GRUPO + destino : "");
+    else setCambio(null);
+  };
+  // Un grupo que quedó con menos del mínimo: qué se puede hacer, a un toque.
+  const arreglarGrupo = (g) => {
+    const { caben, dan } = arreglosDe(g, g.playerIds.length, groups);
+    if (!organiza || groups.length < 2) return null;
+    return (
+      <span data-arreglar={g.id} style={{ display: "inline-flex", flexWrap: "wrap", gap: "4px 14px" }}>
+        {caben && <button type="button" onClick={() => abrirCambio(g.id, g.playerIds[0])} style={enlaceStyle}>{g.playerIds.length > 1 ? "Pasarlos" : "Pasarlo"} a otro grupo</button>}
+        {dan.map((x) => <button key={x.id} type="button" onClick={() => abrirCambio(x.id, "", AL_GRUPO + g.id)} style={enlaceStyle}>Traer a uno del Grupo {x.id}</button>)}
+      </span>
+    );
+  };
+  // Quien no llegó (o se retiró a la mitad): a la vista, en la tarjeta de su grupo,
+  // y con cómo volver a ponerlo si fue un error.
+  const ausentes = Object.entries(event.lugarAt || {}).filter(([, l]) => l.g == null && l.falto).map(([pid, l]) => {
+    const de = (event.groups || []).find((x) => x.id === l.de);
+    return { pid, de: l.de, nombre: l.invitado ? `🎟️ ${l.invitado.name}` : resolveName(pid, players),
+      seFue: de && hayGolpes(de.scores[pid]) ? "se retiró" : "no llegó",
+      puedeVolver: !!de && de.playerIds.length < 5 && (organiza || de.scorerId === me.id) };
+  });
+  const avisoAusente = (a, conGrupo = false) => (
+    <div key={a.pid} data-ausente={a.pid} style={{ display: "flex", flexWrap: "wrap", gap: "2px 12px", fontSize: 12.5, color: "#5c6b63", lineHeight: 1.6, marginTop: 4 }}>
+      <span><b>{a.nombre}</b> {a.seFue}{conGrupo && a.de != null ? ` (Grupo ${a.de})` : ""}</span>
+      {a.puedeVolver && <button type="button" onClick={() => volverAPoner(a.pid)} style={enlaceStyle}>↩︎ Volver a ponerlo</button>}
+    </div>
+  );
+  const volverAPoner = (pid) => updateEvent((ev) => siLlego(ev, pid, { hcpDe, anotadorDe: otroAnota }));
   // Con la hora: si dos celulares tocan el mismo hándicap, gana el último.
   const setGroupHcp = (gid, pid, v) => setGroup(gid, (g) => ({
     hcps: { ...g.hcps, [pid]: v },
@@ -4534,7 +4861,7 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
   // En una ronda rápida (o libre) se admite jugar solo o en pareja: ahí no hay
   // Machetero, se guarda como ronda simple (tarjeta y estadísticas).
   const minPorGrupo = event.quick ? 1 : 3;
-  const simpleMode = groups.some((g) => g.playerIds.length < 3);
+  const simpleMode = !!event.quick && groups.some((g) => g.playerIds.length < 3);
   const groupFilled = (g) => g.playerIds.length >= minPorGrupo && g.playerIds.every((pid) => (g.scores[pid] || []).length === 18 && g.scores[pid].every((s) => s !== "" && s != null));
   const allGroupsReady = groups.length >= 1 && groups.every((g) => g.playerIds.length >= minPorGrupo && g.scorerId);
   const allScored = groups.length >= 1 && groups.every(groupFilled);
@@ -4546,7 +4873,7 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
     if (!groups.length) { out.push({ grupo: null, txt: "todavía no hay grupos armados" }); return out; }
     groups.forEach((g) => {
       if (g.playerIds.length < minPorGrupo) {
-        out.push({ grupo: g.id, txt: `quedó con ${g.playerIds.length} jugador${g.playerIds.length === 1 ? "" : "es"} y el mínimo es ${minPorGrupo}` });
+        out.push({ grupo: g.id, pocos: true, txt: `quedó con ${g.playerIds.length} jugador${g.playerIds.length === 1 ? "" : "es"} y el mínimo es ${minPorGrupo}` });
         return;
       }
       g.playerIds.forEach((pid) => {
@@ -4557,7 +4884,7 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
         const casillas = fija ? playOrder(fija) : Array.from({ length: 18 }, (_, h) => h);
         casillas.forEach((h) => { if (sc[h] === "" || sc[h] == null) faltan.push(nombreHoyo(course, h)); });
         if (!faltan.length) return;
-        out.push({ grupo: g.id, txt: faltan.length === 18
+        out.push({ grupo: g.id, sinNada: faltan.length === 18 ? pid : null, txt: faltan.length === 18
           ? `${resolveName(pid, players)} no tiene ningún hoyo anotado`
           : `${resolveName(pid, players)}: falta${faltan.length === 1 ? "" : "n"} el hoyo ${faltan.join(", ")}` });
       });
@@ -4587,10 +4914,11 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
   // El jugador prestado (grupos de 3) se decide recién al consolidar, con
   // todos los scores ya ingresados: llega en `choices` como {groupId: playerId}.
   const consolidate = (choices = {}) => {
-    const teams = groups.map((g, i) => {
+    const teams = groups.map((g) => {
       const ids = groupOrder(g); // respeta el sorteo de parejas hecho en el tee
       return {
-        id: i + 1, start: salidaDe(g),
+        // El mismo número que se vio en la cancha, aunque un grupo haya desaparecido.
+        id: g.id, start: salidaDe(g),
         players: ids.map((pid) => ({ id: pid, name: resolveName(pid, players), hcp: typeof g.hcps[pid] === "number" ? g.hcps[pid] : parseInt(g.hcps[pid]) || 0, gross: g.scores[pid].map((s) => parseInt(s)) })),
         pairs: autoPairsIds(ids), loanPlayerId: choices[g.id] || g.loanPlayerId, dropPlayerId: g.dropPlayerId,
         // Con más grupos de 3 que de 4: quién no cuenta en Grupos vs. Grupos (sorteo).
@@ -4616,9 +4944,12 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
     // para la money list acumulada de la comunidad.
     results.rows.forEach((r) => { if (guestIdSet.has(r.id)) r.guest = true; });
     // correcciones: cuántas veces se reabrió y volvió a cerrar esta fecha.
-    // El _rev hace que la versión corregida gane en la fusión entre celulares.
+    // El _rev hace que la versión corregida gane en la fusión entre celulares: sube
+    // de a dos porque reabrir gasta uno en marcar la anterior como borrada. Antes
+    // quedaban iguales, y quien había visto la fecha reabierta se quedaba con la
+    // borrada: no veía el resultado corregido, y podía quitárselo a los demás.
     const correcciones = (event.correcciones || 0);
-    onSaveRound({ ...evObj, guests: eventGuests, results, correcciones, _rev: correcciones + 1 });
+    onSaveRound({ ...evObj, guests: eventGuests, results, correcciones, _rev: correcciones * 2 + 1 });
     updateEvent({ status: "cerrado", resultsRoundId: event.id });
   };
   /* Reabrir una fecha ya cerrada para corregir un score mal anotado.
@@ -4634,7 +4965,7 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
      la comunidad). Se marca como borrada para que desaparezca también en los
      demás celulares, en vez de reaparecer con la sincronización. */
   const puedeEliminar = event.status !== "cerrado" && (event.createdBy === me.id || admin);
-  const hayScores = groups.some((g) => Object.values(g.scores || {}).some((arr) => (arr || []).some((v) => v !== "" && v != null)));
+  const hayScores = groups.some((g) => Object.entries(g.scores || {}).some(([pid, t]) => (g.playerIds.includes(pid) || registered.includes(pid)) && hayGolpes(t)));
   /* Cambiar qué hoyos están habilitados. Los golpes guardados no se mueven:
      lo que cambia es a qué hoyo corresponde cada casilla (y su par y su índice),
      así que si ya hay golpes se pide confirmar, como al cambiar la salida. */
@@ -4845,7 +5176,7 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
                         {event.armadoAlAzar && event.armadoAlAzar.por && (
                           <div style={{ fontSize: 12, marginTop: 4, color: "#7a8780" }}>Los grupos de abajo los sorteó {resolveName(event.armadoAlAzar.por, players)}.</div>
                         )}
-                        {hayScores && <div style={{ fontSize: 12, marginTop: 4, color: C.red, fontWeight: 600 }}>Ya hay golpes anotados: los grupos no se pueden rearmar al azar.</div>}
+                        {hayScores && <div style={{ fontSize: 12, marginTop: 4, color: C.red, fontWeight: 600 }}>Ya hay golpes anotados: los grupos no se pueden rearmar al azar. A mano sí: quien cambia de grupo se lleva sus golpes.</div>}
                       </div>
                       <Btn variant="gold" disabled={hayScores || registered.length < 3} onClick={armarAlAzar}>🎲 Armar al azar</Btn>
                     </div>
@@ -4875,7 +5206,7 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
-                  {registered.map((id) => {
+                  {[...registered, ...g.playerIds.filter((id) => !registered.includes(id))].map((id) => {
                     const sel = g.playerIds.includes(id);
                     const taken = !sel && groupPlayerIds(g.id).includes(id);
                     const isGuest = guestIdSet.has(id);
@@ -4895,7 +5226,7 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
                         (si no, el nombre del anotador queda cortado). */}
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", columnGap: 10, marginTop: 8 }}>
                       <Field label="Anotador del grupo">
-                        <select style={{ ...inputStyle, padding: "8px 10px" }} value={g.scorerId || ""} onChange={(e) => setGroup(g.id, { scorerId: e.target.value || null })}>
+                        <select style={{ ...inputStyle, padding: "8px 10px" }} value={g.scorerId || ""} onChange={(e) => setGroup(g.id, { scorerId: e.target.value || null, scorerAt: Date.now() })}>
                           <option value="">Elegir…</option>
                           {anotadoresPosibles(g).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
                         </select>
@@ -5156,6 +5487,11 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
             <div style={{ fontSize: 13, color: "#3a4a42" }}>ℹ️ Los scores se anotan desde <b>Iniciar Ronda</b> (cada anotador entra ahí desde su celular). Aquí puedes seguir el avance en vivo, gestionar las parejas y consolidar al final.</div>
           </Card>
         )}
+        {ausentes.some((a) => !groups.some((x) => x.id === a.de)) && (
+          <Card style={{ padding: "9px 14px", marginBottom: 12 }}>
+            {ausentes.filter((a) => !groups.some((x) => x.id === a.de)).map((a) => avisoAusente(a, true))}
+          </Card>
+        )}
         <div style={{ display: "grid", gap: 10, marginBottom: 16 }}>
           {groups.map((g) => {
             const done = groupFilled(g);
@@ -5176,6 +5512,7 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
                     <div style={{ fontSize: 12.5, color: anotadorValido(g) ? "#7a8780" : C.red, marginTop: 3, fontWeight: anotadorValido(g) ? 400 : 700 }}>
                       {anotadorValido(g) ? <>Anotador: {resolveName(g.scorerId, players)}{g.scorerId === me.id ? " (tú)" : ""}</> : "⚠️ Sin anotador con cuenta"}
                     </div>
+                    {ausentes.filter((a) => a.de === g.id).map((a) => avisoAusente(a))}
                     {conTres && g.playerIds.length > 3 && sorteoValido(g) && (
                       <div data-sorteo-hecho={g.id} style={{ fontSize: 12.5, color: "#7a8780", marginTop: 3 }}>
                         🎲 No cuenta{g.fueraGvG.length > 1 ? "n" : ""} en Grupos vs. Grupos: <b>{g.fueraGvG.map((id) => resolveName(id, players)).join(" y ")}</b> (sorteo)
@@ -5189,12 +5526,17 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
                     </Btn>
                   </div>
                 </div>
+                {g.playerIds.length < minPorGrupo && (
+                  <div data-corto={g.id} style={{ marginTop: 10, fontSize: 12.5, lineHeight: 1.6 }}>
+                    <b style={{ color: C.red }}>Quedó con {g.playerIds.length} y el mínimo es {minPorGrupo}.</b> {arreglarGrupo(g)}
+                  </div>
+                )}
                 {/* Cambiar quién anota, sin rehacer los grupos */}
                 {puedeCambiarAnotador && (
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
                     <span style={{ fontSize: 12, fontWeight: 700, color: "#7a8780", textTransform: "uppercase", letterSpacing: .3 }}>Anota</span>
                     <select style={{ ...inputStyle, width: "auto", padding: "6px 10px", marginBottom: 0 }}
-                      value={anotadorValido(g) ? g.scorerId : ""} onChange={(e) => setGroup(g.id, { scorerId: e.target.value || null })}>
+                      value={anotadorValido(g) ? g.scorerId : ""} onChange={(e) => setGroup(g.id, { scorerId: e.target.value || null, scorerAt: Date.now() })}>
                       {!anotadorValido(g) && <option value="">Elegir…</option>}
                       {anotadoresPosibles(g).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
                     </select>
@@ -5206,67 +5548,12 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
                     hacer quien organiza (o un admin) y el anotador del grupo. */}
                 {(organiza || g.scorerId === me.id) && !fija && <SalidaEditable start={g.start} onChange={(h) => cambiarSalida(g, h)} />}
                 <TeeDraw g={g} players={players} canDraw={canDraw} onDraw={(final, dm) => setGroup(g.id, { drawnOrder: final, drawnMode: dm })} />
-                {canDraw && (swapFor === g.id ? (
-                  <div style={{ marginTop: 10, padding: "10px 12px", background: C.cream, borderRadius: 12, border: `1.5px dashed ${C.redSoft}` }}>
-                    <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 8 }}>↔ Reemplazar jugador (no llegó / cambio de último minuto)</div>
-                    <div style={{ display: "grid", gridTemplateColumns: community.id === "libre" ? "minmax(0,1fr)" : "1fr 1fr", gap: community.id === "libre" ? 0 : 10 }}>
-                      <Field label="Sale">
-                        <select style={{ ...inputStyle, padding: "8px 10px" }} value={swapOut} onChange={(e) => setSwapOut(e.target.value)}>
-                          <option value="">Elegir…</option>
-                          {g.playerIds.map((pid) => <option key={pid} value={pid}>{resolveName(pid, players)}</option>)}
-                        </select>
-                      </Field>
-                      {/* En una comunidad entra otro miembro. En una ronda libre la
-                          lista salía siempre vacía (sus "miembros" son los que ya
-                          juegan): ahí se busca a cualquiera, o se pone un invitado. */}
-                      {community.id !== "libre" ? (
-                        <Field label="Entra">
-                          <select style={{ ...inputStyle, padding: "8px 10px" }} value={swapIn} onChange={(e) => setSwapIn(e.target.value)}>
-                            <option value="">Elegir…</option>
-                            {miembrosAlfabetico(community, players).filter((m) => !groups.some((gr) => gr.playerIds.includes(m))).map((pid) => (
-                              <option key={pid} value={pid}>{resolveName(pid, players)}</option>
-                            ))}
-                          </select>
-                        </Field>
-                      ) : swapIn ? (
-                        <div data-entra style={{ fontSize: 14, marginBottom: 14 }}>
-                          Entra <b>{swapInvitado ? `🎟️ ${swapInvitado.name}` : resolveName(swapIn, players)}</b>{" "}
-                          <button type="button" onClick={() => { setSwapIn(""); setSwapInvitado(null); }} style={{ ...enlaceStyle, marginLeft: 6 }}>Elegir a otro</button>
-                        </div>
-                      ) : (
-                        <div style={{ marginBottom: 14 }}>
-                          <BuscadorJugador etiqueta="Entra" lista={cuentasParaBuscar(players)} meId={me.id}
-                            ocupado={(id) => (groups.some((gr) => gr.playerIds.includes(id)) ? "ya está jugando" : "")}
-                            onElegir={(j) => setSwapIn(j.id)}
-                            onInvitado={(nombre) => { const inv = { id: "eguest" + Date.now(), name: nombre, guest: true }; setSwapInvitado(inv); setSwapIn(inv.id); }} />
-                        </div>
-                      )}
-                    </div>
-                    {swapOut && (g.scores[swapOut] || []).some((v) => v !== "" && v != null) && (
-                      <div style={{ fontSize: 12.5, color: C.red, fontWeight: 600, marginBottom: 8 }}>Ojo: {resolveName(swapOut, players)} ya tiene scores anotados — se borrarán con el cambio.</div>
-                    )}
-                    <div style={{ display: "flex", justifyContent: "space-between" }}>
-                      <Btn variant="ghost" onClick={cerrarCambio}>Cancelar</Btn>
-                      <Btn variant="gold" disabled={!swapOut || !swapIn} onClick={() => {
-                        const playerIds = g.playerIds.map((id) => (id === swapOut ? swapIn : id));
-                        const hcps = { ...g.hcps }; delete hcps[swapOut];
-                        hcps[swapIn] = hcpInicial(swapIn, players, tarjetas).hcp;
-                        const hcpsAt = { ...(g.hcpsAt || {}) }; delete hcpsAt[swapOut]; hcpsAt[swapIn] = Date.now();
-                        const scores = { ...g.scores }; delete scores[swapOut];
-                        // Si salió el anotador y quien entra no tiene cuenta, anota otro del grupo (o quien hizo el cambio).
-                        const scorerId = g.scorerId !== swapOut ? g.scorerId : tieneCuenta(swapIn) ? swapIn : playerIds.find(tieneCuenta) || me.id;
-                        setGroup(g.id, { playerIds, hcps, hcpsAt, scores, scorerId, drawnOrder: null, drawnMode: null, fueraGvG: null });
-                        // Queda inscrito con su hora: si antes se había dado de baja, sin ella
-                        // la fusión con otro celular lo volvía a sacar de la lista.
-                        if (!registered.includes(swapIn)) updateEvent((ev) => ({ registered: [...(ev.registered || []), swapIn],
-                          regAt: { ...(ev.regAt || {}), [swapIn]: Date.now() },
-                          ...(swapInvitado ? { guests: [...(ev.guests || []), swapInvitado] } : {}) }));
-                        cerrarCambio();
-                      }}>Confirmar cambio</Btn>
-                    </div>
-                  </div>
+                {canDraw && (cambio && cambio.gid === g.id ? (
+                  <CambiarJugador key={cambio.vez} g={g} grupos={groups} libre={community.id === "libre"} rapida={!!event.quick} players={players} meId={me.id}
+                    miembros={community.id === "libre" ? [] : miembrosAlfabetico(community, players).filter((m) => !groups.some((gr) => gr.playerIds.includes(m)))}
+                    inicial={cambio} puedeMover={organiza} quienAnotaria={quienAnotaria} onCancelar={() => setCambio(null)} onConfirmar={(c) => confirmarCambio(g, c)} />
                 ) : (
-                  <button onClick={() => { cerrarCambio(); setSwapFor(g.id); }} style={{ marginTop: 8, border: "none", background: "transparent", color: "#7a8780", fontWeight: 700, cursor: "pointer", fontSize: 12.5, fontFamily: "'Spline Sans',sans-serif", padding: 0 }}>↔ Cambiar jugador</button>
+                  <button onClick={() => abrirCambio(g.id)} style={{ marginTop: 8, border: "none", background: "transparent", color: "#7a8780", fontWeight: 700, cursor: "pointer", fontSize: 12.5, fontFamily: "'Spline Sans',sans-serif", padding: 0 }}>↔ Cambiar jugador <span style={{ fontWeight: 400 }}>(o no llegó)</span></button>
                 ))}
               </Card>
             );
@@ -5344,7 +5631,7 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
           <div style={{ display: "flex", justifyContent: "space-between" }}>
             {/* una ronda rápida nunca pasó por la etapa de inscripción/grupos */}
             {event.quick ? <Btn variant="ghost" onClick={onClose}>← Salir</Btn>
-              : <Btn variant="ghost" onClick={() => updateEvent({ status: "grupos" })}>← Grupos</Btn>}
+              : <Btn variant="ghost" onClick={() => updateEvent((ev) => ({ status: "grupos", groups: conGente(ev) }))}>← Grupos</Btn>}
             <Btn variant="gold" disabled={!allScored} onClick={startConsolidate}>
               {simpleMode ? "Terminar ronda →" : "Consolidar resultados →"}
             </Btn>
@@ -5363,6 +5650,14 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
                     {faltan.map((f, i) => (
                       <div key={i} style={{ fontSize: 12.5, color: "#5c6b63", lineHeight: 1.45 }}>
                         {f.grupo != null && <b style={{ color: C.green }}>Grupo {f.grupo}</b>}{f.grupo != null && " · "}{f.txt}
+                        {(() => {
+                          // Lo que se puede resolver aquí mismo, para quien puede hacer el cambio.
+                          const gr = groups.find((x) => x.id === f.grupo);
+                          if (!gr || !(organiza || gr.scorerId === me.id)) return null;
+                          const losOtrosYa = f.sinNada && gr.playerIds.some((p) => p !== f.sinNada && hayGolpes(gr.scores[p]));
+                          return losOtrosYa ? <>{" "}<button type="button" data-no-llego={f.sinNada} onClick={() => abrirCambio(gr.id, f.sinNada, NADIE)} style={enlaceStyle}>¿No llegó? Sacarlo</button></>
+                            : f.pocos ? <>{" "}{arreglarGrupo(gr)}</> : null;
+                        })()}
                       </div>
                     ))}
                   </div>
@@ -6987,6 +7282,9 @@ export default function App() {
     faltanFechas.current = falta;
   }
 
+  const loMio = useRef({}); loMio.current = { rondas: roundsAll, eventos: eventsAll };
+  const repuestas = useRef({}); // qué se volvió a subir de cada fila, y cuántas veces lo mismo
+
   // SINCRONIZACIÓN EN VIVO (modo nube): cada 15s se traen los datos compartidos
   // y se fusionan con lo local — así cada anotador ve el avance de los demás
   // grupos sin pisar lo suyo.
@@ -7033,6 +7331,22 @@ export default function App() {
         };
         setRounds(juntar(RAIZ_RONDAS, rondas.data, mergeByIdRev));
         setEvents(juntar(RAIZ_EVENTOS, eventos.data, mergeEvents));
+        /* Y al revés: lo que este celular tiene y a la nube le falta se vuelve a subir
+           (o lo que no se pudo guardar, ahora que hay señal). Si lo mismo sigue
+           faltando después de varios intentos, se deja: no es cuestión de insistir. */
+        const reponer = (raiz, filas, fusionar, mias) => {
+          const porFila = repartirEnFilas(raiz, mias);
+          (filas || []).forEach(({ key, value }) => {
+            if (!porFila[key] || !Array.isArray(value) || syncStatus.pendientes.has(key)) return;
+            const juntas = fusionar(porFila[key], value);
+            if (!syncStatus.fallidas.has(key) && !faltaEnLaNube(juntas, value)) return;
+            const que = juntas.map((x) => x._rev || 0).join(), van = repuestas.current[key] || {};
+            repuestas.current[key] = { que, veces: van.que === que ? van.veces + 1 : 1 };
+            if (repuestas.current[key].veces <= 8) store.set(key, juntas);
+          });
+        };
+        reponer(RAIZ_RONDAS, rondas.data, mergeByIdRev, loMio.current.rondas);
+        reponer(RAIZ_EVENTOS, eventos.data, mergeEvents, loMio.current.eventos);
       } catch {}
     };
     const iv = setInterval(tick, 15000);
@@ -7179,7 +7493,7 @@ export default function App() {
   // ¿Soy anotador (o admin) de algún grupo del evento? Define si entro a anotar o a ver en vivo.
   // ¿Anoto yo algún grupo? Ser administrador NO da permiso de anotar: define
   // quién anota, pero para escribir tiene que designarse a sí mismo.
-  const isScorer = (ev) => (ev.groups || []).some((g) => g.scorerId === me.id);
+  const isScorer = (ev) => conGente(ev).some((g) => g.scorerId === me.id);
   // Gestiona la fecha quien la organiza (la creó) o un administrador de su comunidad.
   const isEventAdmin = (ev) => { const c = communityForEvent(ev, communities); return !!c && (isAdmin(c, me.id) || (!!ev.createdBy && ev.createdBy === me.id)); };
   const etiquetaEvento = (ev) => (isScorer(ev) ? "Anotar scores →" : isEventAdmin(ev) ? "Gestionar →" : "👀 Ver en vivo →");
@@ -7390,7 +7704,7 @@ export default function App() {
                       <div style={{ fontWeight: 700 }}>{e.name} <Chip tone={tone}>{lbl}</Chip></div>
                       <div style={{ fontSize: 13, color: "#7a8780", marginTop: 2 }}>
                         {libre ? "🕊️ Ronda libre" : c?.name} · {e.date}
-                        {libre ? ` · ${(e.groups || []).length} ${(e.groups || []).length === 1 ? "equipo" : "equipos"}` : e.status === "inscripcion" ? ` · ${(e.registered || []).length} inscritos` : ""}
+                        {libre ? ` · ${conGente(e).length} ${conGente(e).length === 1 ? "equipo" : "equipos"}` : e.status === "inscripcion" ? ` · ${(e.registered || []).length} inscritos` : ""}
                       </div>
                     </div>
                     <Btn variant={e.status === "inscripcion" && !registered ? "gold" : "primary"}

@@ -123,16 +123,17 @@ llaman igual salen con su segundo apellido.
 (100% y token de 1). Con **Personalizar reglas** la ronda usa las suyas: ver
 «Reglas distintas para un evento».
 
-Si alguien no llegó, **↔ Cambiar jugador** pone a otro en su lugar: en una
-comunidad, a otro miembro; en una ronda libre se busca igual que al armarla, y
-también puede entrar un invitado.
+Si alguien no llegó, **↔ Cambiar jugador** lo saca o pone a otro en su lugar: en
+una comunidad, a otro miembro; en una ronda libre se busca igual que al armarla,
+y también puede entrar un invitado. Ver «Si alguien no llegó».
 
 ## Si se cae la señal en la cancha
 
 Lo que se anota se guarda **primero en el propio celular** y después se sube.
 Si la subida falla, la app **lo dice** con una barra arriba («No se pudo
 guardar…») y un botón para reintentar; además reintenta sola cinco veces con
-esperas crecientes. Al volver a entrar sin señal, la app arranca con la copia
+esperas crecientes, y si la app sigue abierta cuando vuelve la señal, lo que
+faltaba se sube solo. Al volver a entrar sin señal, la app arranca con la copia
 del celular en vez de aparecer vacía.
 
 Cada compilación lleva un sello (`version.json`). Si el celular tiene una
@@ -157,6 +158,33 @@ Los cambios de un grupo —**sortear o elegir las parejas**, **reemplazar un
 jugador**, **cambiar el anotador** y **corregir el hoyo de salida**— también
 quedan en manos del anotador de ese grupo, de quien organiza la fecha y de los
 administradores de la comunidad. Los demás jugadores del grupo solo miran.
+
+## Si alguien no llegó
+
+Se lo puede sacar **con la fecha ya en juego y los golpes anotados**, sin pausar a
+nadie y sin perder nada de lo que anotaron los demás. Hay dos caminos:
+
+- en **Falta esto para poder consolidar**, tocar **¿No llegó? Sacarlo** junto a su
+  nombre (aparece cuando en su grupo ya hay golpes y él no tiene ninguno);
+- en la tarjeta de su grupo, **↔ Cambiar jugador (o no llegó)**: en «Sale», él; en
+  «Entra», **Nadie: no llegó**.
+
+La app dice antes de confirmar cómo queda el grupo y quién anota si el ausente era
+el anotador. Lo puede hacer quien organiza, un administrador o el anotador de ese
+grupo. En la fecha queda a la vista que faltó, con **↩︎ Volver a ponerlo** por si al
+final llegó o se sacó al que no era.
+
+**Si el grupo se queda con 2**, no alcanza para el Machetero y la app ofrece las dos
+salidas: pasar a los que quedan a otro grupo, o traer a uno de otro. Quien cambia de
+grupo **se lleva los golpes que ya tenía anotados** y su hándicap de hoy. Eso lo hace
+quien organiza. El grupo que se vacía desaparece; los demás conservan su número.
+
+Como los sorteos dependen de quiénes juegan, el de parejas de ese grupo (y el de
+quién no cuenta en Grupos vs. Grupos) se vuelve a hacer. Un grupo con golpes ya no
+se puede borrar entero por error: primero hay que mover o sacar a sus jugadores.
+
+Si la fecha **ya estaba consolidada**, el administrador la reabre, saca a quien no
+jugó y vuelve a consolidar.
 
 ## Corregir el hoyo de salida
 
@@ -334,7 +362,8 @@ administrador con esa fecha:
 
 - inscribir a otros miembros y agregar invitados, y retirar inscritos;
 - cerrar la inscripción y armar los grupos, **a mano o al azar**;
-- designar y cambiar a los anotadores, corregir salidas y reemplazar jugadores;
+- designar y cambiar a los anotadores, corregir salidas, reemplazar jugadores, sacar
+  a quien no llegó y pasar a alguien a otro grupo (ver «Si alguien no llegó»);
 - elegir los hoyos habilitados y consolidar los resultados;
 - usar reglas distintas solo en esa fecha (ver «Reglas distintas para un evento»).
 
@@ -580,6 +609,15 @@ Quién puede leer qué **lo decide el servidor**, no la app: ver
 `supabase/migrations/20261102000000_permisos_por_comunidad.sql`. La app sigue
 trabajando con una sola lista de fechas en memoria; el reparto pasa solo al
 guardar y al leer.
+
+**Varios celulares guardan a la vez** la misma fila (un anotador por grupo). Por eso
+nadie sobrescribe: cada uno lee lo último, lo junta con lo suyo y guarda **solo si la
+fila sigue como la leyó**; si otro guardó en el medio, vuelve a leer y a juntar. Al
+juntar, los golpes se combinan hoyo por hoyo, y en qué grupo juega cada uno se decide
+por el último cambio de cada jugador (`lugarAt`, con su hora), no por el celular que
+más anotó: así, quien fue sacado no reaparece porque otro siguiera anotando. Y en
+cada puesta al día, si a la nube le falta algo que ese celular tiene, lo vuelve a
+subir.
 
 Las rondas de una comunidad se filtran preguntando quién es miembro. Una ronda
 casual no tiene comunidad a la que preguntarle, así que va **sola en su fila** y
