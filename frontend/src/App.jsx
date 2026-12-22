@@ -447,6 +447,95 @@ function computeEvent(event, course, rules) {
   return { rows, eventStart, tokenValue: rules.tokenValue, breakdown, rules: reglasUsadas };
 }
 
+/* ---- REGLAS PROPIAS DE UN EVENTO ----
+   Un evento se juega con las reglas de su comunidad. Quien lo organiza puede
+   ponerle otras SOLO a ese evento: porcentaje de hándicap, token, caminos,
+   Medal, strokes y Regla 8. Van en el evento (`reglasPropias`), así que las de
+   la comunidad no cambian y los demás eventos siguen igual. La moneda, los
+   miembros, los administradores y el armado de grupos son siempre los de la
+   comunidad. */
+const CAMPOS_REGLAS = ["rulePct", "tokenValue", "bet", "medal", "regla8", "regla8Map", "multiStroke"];
+/* La comunidad vista desde un evento: la misma, con las reglas del evento si
+   tiene propias. Todo lo que anota, muestra en vivo, consolida o audita un
+   evento lee las reglas de aquí. */
+const conReglasDelEvento = (community, ev) => {
+  const r = ev && ev.reglasPropias;
+  if (!community || !r) return community;
+  const propias = {};
+  CAMPOS_REGLAS.forEach((k) => { if (r[k] != null) propias[k] = r[k]; });
+  return { ...community, ...propias, reglasPropias: true };
+};
+/* Las reglas como las espera el motor, para la cancha del día. */
+const reglasParaCalcular = (c, courseId) => ({
+  rulePct: c.rulePct, tokenValue: c.tokenValue, bet: c.bet, medal: c.medal, currency: c.currency,
+  regla8: c.regla8, regla8Holes: ((c.regla8Map || {})[courseId]) || [], multiStroke: !!c.multiStroke,
+});
+/* De las reglas al formulario y del formulario a las reglas. Un campo en blanco
+   (o con algo que no es un número) vale lo de la comunidad: borrar un 75 para
+   escribir otra cosa y olvidarse no puede dejar a todos jugando al 0%. */
+const formDeReglas = (c) => {
+  const n = (v, si = 0) => { const x = Number(v); return v == null || v === "" || !Number.isFinite(x) ? si : x; };
+  const bet = c.bet || {}, medal = c.medal || {};
+  return {
+    rulePct: n(c.rulePct, 100), tokenValue: n(c.tokenValue),
+    front: n(bet.front), back: n(bet.back), match: n(bet.match), bye: n(bet.bye),
+    medalTokens: n(medal.tokens), medalPct: n(medal.rulePct, 100),
+    multiStroke: !!c.multiStroke, regla8: !!c.regla8, regla8Map: { ...(c.regla8Map || {}) },
+  };
+};
+const reglasDeForm = (f, base, courseId) => {
+  const b = formDeReglas(base);
+  const n = (k) => { const x = parseFloat(String(f[k] ?? "").replace(",", ".")); return Number.isFinite(x) && x >= 0 ? x : b[k]; };
+  return {
+    rulePct: n("rulePct"), tokenValue: n("tokenValue"),
+    bet: { front: n("front"), back: n("back"), match: n("match"), bye: n("bye") },
+    medal: { tokens: n("medalTokens"), rulePct: n("medalPct") },
+    multiStroke: !!f.multiStroke, regla8: !!f.regla8,
+    regla8Map: { [courseId]: ((f.regla8Map || {})[courseId] || []).map(Number).sort((x, y) => x - y) },
+  };
+};
+/* Lo que se escribe en un campo de reglas: solo números, con un decimal si hace
+   falta (un token de 2.50). La coma del teclado del celular vale como punto. */
+const soloNumero = (texto) => {
+  const v = String(texto ?? "").replace(/,/g, ".").replace(/[^0-9.]/g, "");
+  const i = v.indexOf(".");
+  return i < 0 ? v : v.slice(0, i + 1) + v.slice(i + 1).replace(/\./g, "");
+};
+/* Las reglas en etiquetas cortas. Con `base` (las de la comunidad) marca cuáles
+   cambian y cómo son allá (`antes`); lo que está apagado —sin Medal, sin Regla 8—
+   solo se nombra si en la comunidad está prendido. */
+function fichasDeReglas(r, courseId, cur = "S/.", base = null) {
+  const cifra = (v) => String(Math.round(v * 100) / 100);
+  const enLista = (l) => (l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} y ${l[l.length - 1]}`);
+  const describir = (c) => {
+    const x = formDeReglas(c);
+    const hoyos = (x.regla8Map[courseId] || []).map(Number).sort((p, q) => p - q);
+    const si = (txt) => ({ txt, prendida: true }), no = (txt) => ({ txt, prendida: false });
+    return {
+      rulePct: si(`Hándicap ${cifra(x.rulePct)}%`),
+      tokenValue: si(`Token ${cur}${cifra(x.tokenValue)}`),
+      bet: si(`F${cifra(x.front)} · B${cifra(x.back)} · M${cifra(x.match)} · Bye${cifra(x.bye)}`),
+      medal: x.medalTokens > 0 ? si(`Medal ${cifra(x.medalTokens)} (${cifra(x.medalPct)}%)`) : no("Sin Medal"),
+      regla8: !x.regla8 ? no("Sin Regla 8") : si(hoyos.length ? `Regla 8: hoyo${hoyos.length === 1 ? "" : "s"} ${enLista(hoyos)}` : "Regla 8 sin hoyos marcados"),
+      multiStroke: x.multiStroke ? si("Más de 1 stroke por hoyo") : no("Máximo 1 stroke por hoyo"),
+    };
+  };
+  const a = describir(r), b = base ? describir(base) : null;
+  return Object.keys(a).map((k) => {
+    const cambia = !!b && a[k].txt !== b[k].txt;
+    return { k, txt: a[k].txt, cambia, antes: cambia ? b[k].txt : null, ver: a[k].prendida || cambia };
+  }).filter((x) => x.ver).map(({ ver, ...x }) => x);
+}
+/* En una frase, para los mensajes: con los nombres completos de los caminos. */
+const textoReglas = (r, courseId, cur) => fichasDeReglas(r, courseId, cur).map((x) => {
+  if (x.k !== "bet") return x.txt;
+  const b = formDeReglas(r);
+  return `Front ${b.front}, Back ${b.back}, Match ${b.match}, Bye ${b.bye}`;
+}).join(" · ");
+/* ¿Son las mismas que las de la comunidad? Entonces el evento no guarda nada
+   propio y sigue a la comunidad. */
+const mismasReglas = (r, base, courseId) => !fichasDeReglas(r, courseId, "", base).some((x) => x.cambia);
+
 /* Ronda simple (1 o 2 jugadores por grupo): solo tarjeta, sin apuestas.
    Calcula gross, neto (con el % de hándicap elegido) y diferencia vs par. */
 function computeSimpleRound(event, course, rules) {
@@ -502,6 +591,9 @@ function roundShareText(round, { communityName, courseName, currency = "S/." } =
   L.push(`⛳ *${round.eventName || "Ronda"}*`);
   L.push(`${round.date}${courseName ? " · " + courseName : ""}${esPorVuelta(round.recorrido) ? ` (${RECORRIDOS[round.recorrido].corto.toLowerCase()})` : ""}`);
   if (communityName) L.push(communityName);
+  // Si el evento tuvo sus propias reglas, el mensaje lo dice: el pozo no se
+  // compara con el de otra fecha si el token valía otra cosa.
+  if (round.reglasPropias && !res.simple) L.push(`⚙️ Reglas de esta fecha: ${textoReglas(round.reglasPropias, round.courseId, currency)}`);
   L.push("");
   if (res.simple) {
     L.push(`*Tarjetas* (par ${res.parTotal})`);
@@ -566,12 +658,13 @@ const SEED_COURSES = [
    coinciden con los de otro, se suma el segundo apellido. Si alguno no lo tiene
    cargado, se marca con la parte de su correo: feo, pero mejor que dos filas
    iguales, y se nota que falta completar el dato. */
+const nombreYApellido = (p) => (p.name + (p.last ? " " + p.last : "")).trim();
 function resolveName(id, players) {
   const lista = players || [];
   const u = lista.find((p) => p.id === id);
   if (u) {
-    const base = (u.name + (u.last ? " " + u.last : "")).trim();
-    const mismo = (p) => (p.name + (p.last ? " " + p.last : "")).trim().toLowerCase() === base.toLowerCase();
+    const base = nombreYApellido(u);
+    const mismo = (p) => nombreYApellido(p).toLowerCase() === base.toLowerCase();
     if (!lista.some((p) => p.id !== id && mismo(p))) return base;
     if (u.last2 && String(u.last2).trim()) return `${base} ${String(u.last2).trim()}`;
     // Sin segundo apellido no queda nada humano con qué separarlos: se usa un
@@ -610,6 +703,41 @@ function nombresCortos(ids, players) {
   (ids || []).forEach((id) => { if (rep[etiqueta[id]] > 1) etiqueta[id] = completo[id]; });
   return (id) => etiqueta[id] || resolveName(id, players);
 }
+
+/* ---- BUSCAR A UN JUGADOR ----
+   Sin tildes ni mayúsculas y con cualquier parte del nombre: "muñoz", "MUNOZ" y
+   "ro mu" encuentran a Rodrigo Muñoz. Primero salen aquellos cuyo nombre empieza
+   así, después los que tienen un apellido que empieza así, y al final los que
+   solo lo contienen ("berto" → Alberto; con una o dos letras sería puro ruido).
+   También sirve el segundo apellido, que en las listas no se muestra: si fue eso
+   lo que coincidió, `conSegundo` lo trae, para que se entienda por qué salió. */
+const palabrasDe = (t) => String(t ?? "").normalize("NFD").replace(/[\u0300-\u036f'’`´]/g, "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+const mismoTexto = (a, b) => palabrasDe(a).join(" ") === palabrasDe(b).join(" ");
+function buscarJugadores(texto, lista) {
+  const partes = palabrasDe(texto);
+  if (!partes.length) return [];
+  const empieza = (palabras, p) => palabras.some((w) => w.startsWith(p));
+  const esta = (palabras, p) => empieza(palabras, p) || (p.length > 2 && palabras.some((w) => w.includes(p)));
+  return (lista || []).map((j) => {
+    const nombre = palabrasDe(j.name), todas = [...nombre, ...palabrasDe(j.segundo)];
+    if (!partes.every((p) => esta(todas, p))) return null;
+    const orden = !partes.every((p) => empieza(todas, p)) ? 2 : (nombre[0] || "").startsWith(partes[0]) ? 0 : 1;
+    return { orden, j: partes.every((p) => esta(nombre, p)) ? j : { ...j, conSegundo: `${j.name} ${j.segundo}` } };
+  }).filter(Boolean)
+    .sort((a, b) => a.orden - b.orden || a.j.name.localeCompare(b.j.name, "es", { sensitivity: "base" }))
+    .map((x) => x.j);
+}
+/* Todos los que tienen cuenta, listos para buscar. Cuántos se llaman igual se
+   cuenta una sola vez: `resolveName` repasa la lista entera por cada persona, y
+   con miles de cuentas la pantalla se trabaría. */
+const cuentasParaBuscar = (players) => {
+  const lista = players || [], veces = new Map();
+  const clave = (p) => nombreYApellido(p).toLowerCase();
+  lista.forEach((p) => veces.set(clave(p), (veces.get(clave(p)) || 0) + 1));
+  return lista.filter((p) => (p.cuenta || p.email)).map((p) => ({ id: p.id,
+    name: veces.get(clave(p)) > 1 ? resolveName(p.id, lista) : nombreYApellido(p),
+    segundo: String(p.last2 || "").trim() }));
+};
 
 const isAdmin = (community, meId) => community.admin === meId || (community.admins || []).includes(meId);
 const autoPairsIds = (ids) => (ids.length === 4 ? [[ids[0], ids[1]], [ids[2], ids[3]]] : []);
@@ -1128,7 +1256,7 @@ function headToHead(aId, bId, rounds, communityId, courses = [], reglasComunidad
         const d = dato[id];
         return d.gross == null ? null : d.gross - d.hcp;
       };
-      return { date: r.date, name: r.eventName || "Fecha", courseName: curso?.name || "",
+      return { date: r.date, name: r.eventName || "Fecha", courseName: curso?.name || "", reglasPropias: !!r.reglasPropias,
         aGross: dato[aId].gross ?? null, bGross: dato[bId].gross ?? null,
         aHcp: match ? match.aHcp : (dato[aId].hcp ?? null), bHcp: match ? match.bHcp : (dato[bId].hcp ?? null),
         aStrokes: match ? match.aStrokes : null, bStrokes: match ? match.bStrokes : null,
@@ -1230,6 +1358,19 @@ function hcpInicial(pid, players, rounds) {
   if (rec && typeof rec.hcp === "number") return { hcp: rec.hcp, origen: "perfil" };
   return { hcp: 0, origen: "sin dato" };
 }
+/* Con quiénes juega seguido: los de su mismo grupo en sus últimas fechas, del que
+   más se repite al que menos (y a igualdad, el más reciente). Sirve para tenerlos
+   a la mano al armar una ronda libre sin buscarlos uno por uno. Las fechas
+   anteriores a la app no cuentan: de esas no se sabe quién jugó con quién. */
+function companerosFrecuentes(meId, rounds, max = 6, ultimas = 12) {
+  const veces = new Map();
+  [...(rounds || [])].filter((r) => r && !r.soloTarjeta).sort(masRecientePrimero)
+    .map((r) => (r.teams || []).find((t) => (t.players || []).some((p) => p.id === meId)))
+    .filter(Boolean).slice(0, ultimas)
+    .forEach((t) => t.players.forEach((p) => { if (p.id !== meId) veces.set(p.id, (veces.get(p.id) || 0) + 1); }));
+  // El orden del Map ya es del más reciente al más viejo, y sort no lo altera en los empates.
+  return [...veces.entries()].sort((a, b) => b[1] - a[1]).slice(0, max).map(([id]) => id);
+}
 /* Todas las entradas del navegador que empiezan con un prefijo, como
    { "gb_rounds_v2:c123": [...] }. Se usa para leer "una fila por comunidad". */
 function localesConPrefijo(prefijo, quitar = "") {
@@ -1283,6 +1424,15 @@ function mergeEventPair(pref, other) {
   const gIds = new Set();
   merged.guests = [...(pref.guests || []), ...(other.guests || [])]
     .filter((g) => g && !gIds.has(g.id) && inscrito(g.id) && gIds.add(g.id));
+  /* Las reglas propias del evento viajan con su hora: si uno las cambió y otro
+     siguió anotando con las de antes (y por eso tiene el _rev más alto), valen
+     las más nuevas. También cuando lo más nuevo es haber vuelto a las de la
+     comunidad (null): sin esto, las viejas reaparecían solas. */
+  if ((other.reglasAt || 0) > (pref.reglasAt || 0)) {
+    merged.reglasPropias = other.reglasPropias || null;
+    merged.reglasAt = other.reglasAt;
+    merged.reglasPor = other.reglasPor || null;
+  }
   const oGroups = {}; (other.groups || []).forEach((g) => (oGroups[g.id] = g));
   merged.groups = (pref.groups || []).map((g) => {
     const og = oGroups[g.id];
@@ -2466,8 +2616,12 @@ const puestoCel = (destacado) => ({ fontWeight: 800, color: destacado ? C.gold :
 const montoCel = (v) => ({ textAlign: "right", fontWeight: 800, color: colorPlata(v), fontFamily: "'Fraunces'", fontSize: 17, whiteSpace: "nowrap", lineHeight: 1.3 });
 
 /* ---------------- VISTA DE RESULTADOS ---------------- */
-function Results({ results, community, course = null }) {
+function Results({ results, community, course = null, ronda = null }) {
   const cur = community.currency;
+  // El token de ESA fecha (quedó guardado con los resultados), no el que tenga
+  // hoy la comunidad: puede haber cambiado, o la fecha haber tenido el suyo.
+  const token = typeof results.tokenValue === "number" ? results.tokenValue : community.tokenValue;
+  const propias = ronda && ronda.reglasPropias;
   const enCelular = useMedia("(max-width: 680px)");
   const sorted = [...results.rows].sort((a, b) => b.totalMoney - a.totalMoney);
   // En el celular las columnas de la tabla de concursos van más juntas, para
@@ -2478,9 +2632,14 @@ function Results({ results, community, course = null }) {
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 18 }}>
         <Chip tone="gold">Salida del evento: hoyo {nroHoyo(course, (results.eventStart || 1) - 1)}</Chip>
         {course && course.recorrido && <Chip tone="gold">⛳ {RECORRIDOS[course.recorrido].corto}</Chip>}
-        <Chip tone="neutral">Token = {cur}{community.tokenValue.toFixed(2)}</Chip>
+        <Chip tone="neutral">Token = {cur}{(token || 0).toFixed(2)}</Chip>
         <Chip tone="green">{results.rows.length} jugadores</Chip>
       </div>
+      {propias && (
+        <div data-reglas-ronda style={{ fontSize: 12.5, lineHeight: 1.5, color: "#5c4a12", background: "rgba(212,168,67,.14)", borderRadius: 10, padding: "8px 11px", margin: "-6px 0 18px" }}>
+          <b>⚙️ Se jugó con reglas propias:</b> {textoReglas(propias, ronda.courseId, cur)}
+        </div>
+      )}
       <Card style={{ overflow: "hidden", marginBottom: 20 }}>
         {enCelular ? (
           <>
@@ -2626,6 +2785,8 @@ function AuditoriaFecha({ round, event, community, course, rondasPrevias }) {
             {a.multi && <Chip tone="neutral">Más de 1 stroke por hoyo</Chip>}
             {a.regla8.length > 0 && <Chip tone="gold">Regla 8 en {a.regla8.join(", ")}</Chip>}
             <Chip tone="neutral">Token {cur}{(round.results.tokenValue || 0).toFixed(2)}</Chip>
+            {round.reglasPropias && <Chip tone="gold">Reglas propias del evento</Chip>}
+            {round.reglasPropias && fichasDeReglas(round.reglasPropias, round.courseId, cur).filter((x) => ["bet", "medal"].includes(x.k)).map((x) => <Chip key={x.k} tone="neutral">{x.txt}</Chip>)}
             {event && event.correcciones > 0 && <Chip tone="gold">Corregida {event.correcciones} {event.correcciones === 1 ? "vez" : "veces"}</Chip>}
           </div>
 
@@ -2809,6 +2970,230 @@ function PointsBreakdown({ breakdown, course = null }) {
     </div>
   );
 }
+/* ---------------- REGLAS DE UN EVENTO O DE UNA RONDA ---------------- */
+const enlaceStyle = { border: "none", background: "transparent", color: C.green, fontWeight: 700, cursor: "pointer", padding: 0, fontSize: 12.5, fontFamily: "'Spline Sans',sans-serif", textAlign: "left" };
+
+/* Los campos de las reglas que puede tener propias un evento. Es el mismo
+   formulario al crear el evento, al cambiarlas después y en «Personalizar
+   reglas» de una ronda rápida. `base` son las reglas de la comunidad: se ven en
+   gris si se deja un campo en blanco, que es lo que vale en ese caso.
+   La Regla 8 se marca hoyo por hoyo en la cancha del día. */
+function CamposReglas({ f, setF, base, cancha, moneda = "S/." }) {
+  const b = formDeReglas(base);
+  const deComunidad = base.id !== "libre";
+  const campo = (k, label) => (
+    <Field label={label}>
+      <input data-regla={k} style={inputStyle} type="text" inputMode="decimal" autoComplete="off" value={f[k] ?? ""} placeholder={String(b[k])}
+        onFocus={marcarAlTocar} onChange={(e) => setF({ ...f, [k]: soloNumero(e.target.value) })} />
+    </Field>
+  );
+  const casilla = (k, titulo, texto) => (
+    <label style={{ display: "flex", alignItems: "flex-start", gap: 10, cursor: "pointer", marginBottom: 10 }}>
+      <input data-regla={k} type="checkbox" checked={!!f[k]} onChange={(e) => setF({ ...f, [k]: e.target.checked })} style={{ width: 18, height: 18, marginTop: 1, flex: "none" }} />
+      <span style={{ fontSize: 13, lineHeight: 1.45 }}><b>{titulo}</b>: {texto}</span>
+    </label>
+  );
+  const titulo = { fontSize: 12.5, fontWeight: 700, color: C.green, letterSpacing: .4, textTransform: "uppercase", marginBottom: 8 };
+  const marcados = cancha ? (f.regla8Map || {})[cancha.id] || [] : [];
+  const alternar = (h) => setF({ ...f, regla8Map: { ...f.regla8Map, [cancha.id]: marcados.includes(h) ? marcados.filter((x) => x !== h) : [...marcados, h].sort((x, y) => x - y) } });
+  const cambios = deComunidad && cancha ? fichasDeReglas(reglasDeForm(f, base, cancha.id), cancha.id, moneda, base).filter((x) => x.cambia) : [];
+  return (
+    <div data-campos-reglas style={{ padding: 12, background: C.cream, border: `1px solid ${C.line}`, borderRadius: 12, marginBottom: 12 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, alignItems: "end" }}>
+        {campo("rulePct", "% Hándicap a jugar")}
+        {campo("tokenValue", `Valor del token (${moneda})`)}
+      </div>
+      <div style={titulo}>Caminos por apuesta</div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 10 }}>
+        {campo("front", "Front")}{campo("back", "Back")}{campo("match", "Match")}{campo("bye", "Bye")}
+      </div>
+      <div style={titulo}>Medal (opcional)</div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, alignItems: "end" }}>
+        {campo("medalTokens", "Caminos (0 = sin Medal)")}
+        {campo("medalPct", "% hándicap del Medal")}
+      </div>
+      {casilla("multiStroke", "Más de 1 stroke por hoyo", "con diferencias de más de 18 se dan 2 strokes en los hoyos de menor índice.")}
+      {casilla("regla8", "Regla 8", "en los hoyos marcados (par 3), el stroke solo sirve para llegar al par.")}
+      {f.regla8 && cancha && (
+        <div style={{ margin: "0 0 10px 28px" }}>
+          <div style={{ fontSize: 12.5, color: "#7a8780", marginBottom: 6 }}>Hoyos donde aplica en <b>{cancha.name}</b> (los par 3 van sombreados):</div>
+          <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+            {cancha.pars.map((par, i) => {
+              const h = i + 1, si = marcados.includes(h);
+              return (
+                <button key={h} type="button" data-hoyo-regla8={h} aria-pressed={si} title={`Hoyo ${h} · Par ${par}`} onClick={() => alternar(h)} style={{
+                  border: "none", cursor: "pointer", width: 34, height: 34, borderRadius: 9, fontSize: 12.5, fontWeight: 700, fontFamily: "'Spline Sans',sans-serif",
+                  background: si ? C.gold : par === 3 ? "rgba(212,168,67,.28)" : C.creamDk, color: si ? "#2c2003" : "#7a8780" }}>{h}</button>
+              );
+            })}
+          </div>
+          {marcados.length === 0 && <div style={{ fontSize: 12.5, color: C.red, fontWeight: 600, marginTop: 6 }}>Marca al menos un hoyo: sin hoyos marcados, la Regla 8 no aplica.</div>}
+        </div>
+      )}
+      {deComunidad && (
+        <div data-cambios-reglas style={{ fontSize: 12.5, lineHeight: 1.5, color: "#5c6b63", borderTop: `1px solid ${C.line}`, paddingTop: 9 }}>
+          {cambios.length === 0
+            ? <>Por ahora es igual a las reglas de {base.name}: cambia lo que quieras. Un campo en blanco vale lo de la comunidad.</>
+            : <><b style={{ color: "#8a6a12" }}>Cambia:</b> {cambios.map((x) => x.txt).join("; ")}. En {base.name}: {cambios.map((x) => x.antes).join("; ")}.</>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* Con qué reglas se juega un evento de la comunidad. Las ve todo el mundo si son
+   distintas; quien lo organiza (o un administrador) las puede cambiar, o volver a
+   las de la comunidad, mientras no esté cerrado. Es un componente aparte —y no
+   parte del encabezado del evento, que se vuelve a armar con cada golpe— para que
+   no se pierda lo que se está escribiendo. */
+function ReglasDelEvento({ event, comunidad, cancha, players, puedeCambiar, hayScores, compacta = false, onGuardar }) {
+  const [f, setF] = useState(null);       // lo que se está editando; null = cerrado
+  const propias = event.reglasPropias || null;
+  const cur = comunidad.currency || "S/.";
+  const esta = event.quick ? "esta ronda" : "este evento";
+  if (compacta) {
+    return !propias ? null : (
+      <div data-reglas-evento="compacta" style={{ fontSize: 12.5, lineHeight: 1.5, color: "#5c4a12", background: "rgba(212,168,67,.14)", borderRadius: 10, padding: "8px 11px", marginBottom: 12 }}>
+        <b>⚙️ Reglas solo de {esta}:</b> {textoReglas(propias, event.courseId, cur)}
+      </div>
+    );
+  }
+  if (!propias && !puedeCambiar) return null;
+
+  const guardar = () => {
+    const nuevas = reglasDeForm(f, comunidad, event.courseId);
+    onGuardar(mismasReglas(nuevas, comunidad, event.courseId) ? null : nuevas);
+    setF(null);
+  };
+  const volver = () => {
+    if (!window.confirm(`¿Volver a las reglas de ${comunidad.name}?\n\n${textoReglas(comunidad, event.courseId, cur)}${hayScores ? "\n\nLos golpes anotados no se borran, pero los strokes y los resultados se calculan con ellas." : ""}`)) return;
+    onGuardar(null);
+  };
+  if (f) {
+    return (
+      <Card data-reglas-evento="editar" style={{ padding: 16, marginBottom: 14, border: `1.5px solid ${C.gold}` }}>
+        <div style={{ fontFamily: "'Fraunces'", fontWeight: 600, fontSize: 18, color: C.green }}>Reglas solo para {esta}</div>
+        <div style={{ fontSize: 13, color: "#7a8780", margin: "3px 0 12px", lineHeight: 1.5 }}>Las de {comunidad.name} no cambian.</div>
+        <CamposReglas f={f} setF={setF} base={comunidad} cancha={cancha} moneda={cur} />
+        {hayScores && <div style={{ fontSize: 12.5, color: C.red, fontWeight: 600, marginBottom: 12, lineHeight: 1.5 }}>Ya hay golpes anotados. No se borran, pero los strokes y los resultados se calculan de nuevo con estas reglas.</div>}
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+          <Btn variant="ghost" onClick={() => setF(null)}>Cancelar</Btn>
+          <Btn variant="gold" onClick={guardar}>Guardar reglas</Btn>
+        </div>
+      </Card>
+    );
+  }
+  if (!propias) {
+    return (
+      <Card data-reglas-evento="comunidad" style={{ padding: "11px 14px", marginBottom: 14 }}>
+        <div style={{ fontSize: 12.5, color: "#5c6b63", lineHeight: 1.5 }}>Se juega con las reglas de <b style={{ color: C.green }}>{comunidad.name}</b>: {textoReglas(comunidad, event.courseId, cur)}.</div>
+        <button type="button" onClick={() => setF(formDeReglas(comunidad))} style={{ ...enlaceStyle, padding: "6px 0 2px" }}>Usar otras reglas solo en {esta}</button>
+      </Card>
+    );
+  }
+  const fichas = fichasDeReglas(conReglasDelEvento(comunidad, event), event.courseId, cur, comunidad);
+  const cambia = fichas.some((x) => x.cambia);
+  const autor = event.reglasPor ? resolveName(event.reglasPor, players) : "";
+  return (
+    <Card data-reglas-evento="propias" style={{ padding: 14, marginBottom: 14, border: `1.5px solid ${C.gold}` }}>
+      <div style={{ fontWeight: 700, fontSize: 14.5, color: C.green, marginBottom: 8 }}>⚙️ {event.quick ? "Esta ronda" : "Este evento"} tiene sus propias reglas</div>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+        {fichas.map((x) => <Chip key={x.k} tone={x.cambia ? "gold" : "neutral"}>{x.txt}</Chip>)}
+      </div>
+      <div style={{ fontSize: 12.5, color: "#7a8780", marginTop: 8, lineHeight: 1.5 }}>
+        {cambia
+          ? <>En dorado, lo que cambia. En {comunidad.name}: {fichas.filter((x) => x.cambia).map((x) => x.antes).join("; ")}.</>
+          : <>Hoy son iguales a las de {comunidad.name}.</>}
+        {autor && ` Las puso ${autor}.`}
+      </div>
+      {puedeCambiar && (
+        <div style={{ display: "flex", gap: "4px 18px", flexWrap: "wrap", marginTop: 4 }}>
+          <button type="button" onClick={() => setF(formDeReglas(conReglasDelEvento(comunidad, event)))} style={{ ...enlaceStyle, padding: "6px 0 2px" }}>✏️ Cambiar</button>
+          <button type="button" onClick={volver} style={{ ...enlaceStyle, padding: "6px 0 2px", color: "#7a8780" }}>↩︎ Volver a las de {comunidad.name}</button>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/* ---------------- BUSCADOR DE JUGADORES ----------------
+   En una ronda libre puede jugar cualquiera que tenga cuenta. Antes salían los
+   nombres de TODOS en botones, y con decenas de cuentas no había cómo encontrar a
+   nadie. Ahora se escribe el nombre (o una parte) y salen solo los que coinciden.
+   Sin escribir nada quedan a la mano los `rapidos`: uno mismo y con quienes juega
+   seguido. Quien no tiene cuenta se agrega como invitado desde la misma casilla.
+   `ocupado(id)` dice por qué no se puede elegir a alguien ("ya está en el Equipo 2"). */
+const MAX_HALLADOS = 8;
+function BuscadorJugador({ lista, rapidos = [], ocupado = () => "", meId, onElegir, onInvitado, etiqueta = "Agregar jugadores" }) {
+  const [texto, setTexto] = useState("");
+  const casilla = useRef(null);
+  const hallados = buscarJugadores(texto, lista);
+  const libres = hallados.filter((j) => !ocupado(j.id));
+  const nombre = texto.trim().replace(/\s+/g, " ");
+  const invitable = !!onInvitado && nombre.length >= 2 && palabrasDe(nombre).length > 0 && !lista.some((j) => j.guest && mismoTexto(j.name, nombre));
+  const aLaMano = rapidos.filter((j) => !ocupado(j.id));
+  const rotulo = (j) => `${j.guest ? "🎟️ " : ""}${j.conSegundo || j.name}${j.id === meId ? " (tú)" : ""}`;
+  const listo = () => { setTexto(""); if (casilla.current) casilla.current.focus(); };
+  const elegir = (j) => { onElegir(j); listo(); };
+  const invitar = () => { onInvitado(nombre); listo(); };
+  // Al tocar un resultado, el teclado del celular se queda abierto para el siguiente.
+  const sinPerderFoco = (e) => e.preventDefault();
+  const fila = { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, width: "100%", minHeight: 46, padding: "9px 13px", border: "none", textAlign: "left", fontFamily: "'Spline Sans',sans-serif", fontSize: 15, background: "#fff" };
+  return (
+    <div data-buscador>
+      <label style={{ display: "block" }}>
+        <span style={{ display: "block", fontSize: 12.5, fontWeight: 700, color: C.green, letterSpacing: .4, textTransform: "uppercase", marginBottom: 6 }}>{etiqueta}</span>
+        <input ref={casilla} style={inputStyle} type="text" value={texto} placeholder="🔎 Nombre o apellido"
+          autoComplete="off" autoCorrect="off" autoCapitalize="words" spellCheck={false} maxLength={40}
+          onChange={(e) => setTexto(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" || (e.nativeEvent && e.nativeEvent.isComposing)) return;
+            e.preventDefault();
+            // «Intro» elige solo si no hay duda: hay uno, o no hay nadie y es un invitado.
+            if (libres.length === 1) elegir(libres[0]);
+            else if (!hallados.length && invitable) invitar();
+          }} />
+      </label>
+      {nombre ? (
+        <div data-hallados style={{ border: `1.5px solid ${C.line}`, borderRadius: 12, marginTop: 8, overflow: "hidden", background: "#fff" }}>
+          {hallados.slice(0, MAX_HALLADOS).map((j, i) => {
+            const motivo = ocupado(j.id);
+            return (
+              <button key={j.id} type="button" disabled={!!motivo} onMouseDown={sinPerderFoco} onClick={() => elegir(j)}
+                style={{ ...fila, cursor: motivo ? "default" : "pointer", borderTop: i ? `1px solid ${C.line}` : "none", color: motivo ? "#9aa69e" : C.ink, fontWeight: 600 }}>
+                <span style={{ minWidth: 0 }}>{rotulo(j)}</span>
+                <span style={{ flex: "none", fontSize: 12.5, fontWeight: 700, color: motivo ? "#9aa69e" : C.green }}>{motivo || "+ Agregar"}</span>
+              </button>
+            );
+          })}
+          {hallados.length > MAX_HALLADOS && (
+            <div style={{ padding: "9px 13px", fontSize: 12.5, color: "#7a8780", borderTop: `1px solid ${C.line}` }}>Hay {hallados.length - MAX_HALLADOS} más: escribe nombre y apellido.</div>
+          )}
+          {!hallados.length && <div style={{ padding: "11px 13px", fontSize: 13, color: "#7a8780" }}>Nadie con cuenta coincide con «{nombre}».</div>}
+          {invitable && (
+            <button type="button" data-invitar onMouseDown={sinPerderFoco} onClick={invitar}
+              style={{ ...fila, cursor: "pointer", borderTop: `1px solid ${C.line}`, background: C.cream, color: C.green, fontWeight: 700, fontSize: 14 }}>
+              <span style={{ minWidth: 0 }}>🎟️ Agregar «{nombre}» como invitado</span>
+              <span style={{ flex: "none", fontSize: 12, fontWeight: 600, color: "#7a8780" }}>sin cuenta</span>
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          {aLaMano.length > 0 && (
+            <div data-rapidos style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+              {aLaMano.map((j) => (
+                <button key={j.id} type="button" onClick={() => onElegir(j)} style={{ border: `1.5px solid ${j.guest ? C.gold : C.line}`, cursor: "pointer", borderRadius: 999, padding: "8px 13px", fontWeight: 600, fontSize: 13, background: "#fff", color: C.ink, fontFamily: "'Spline Sans',sans-serif" }}>+ {rotulo(j)}</button>
+              ))}
+            </div>
+          )}
+          {onInvitado && <div style={{ fontSize: 12, color: "#7a8780", marginTop: 8, lineHeight: 1.45 }}>¿No tiene cuenta? Escribe su nombre y agrégalo como invitado.</div>}
+        </>
+      )}
+    </div>
+  );
+}
+
 /* "Comunidad" virtual para jugar sin comunidad: 100% de hándicap por defecto */
 const LIBRE_COMMUNITY = {
   id: "libre", name: "Ronda libre", gameMode: "Machetero",
@@ -2832,6 +3217,7 @@ const libreCommunityFor = (ev) => ({
 const communityForEvent = (ev, communities) =>
   ev.communityId === "libre" ? libreCommunityFor(ev) : communities.find((c) => c.id === ev.communityId);
 
+const COLS_EQUIPO = "minmax(0,1.4fr) minmax(58px,.7fr) minmax(58px,.7fr) 32px";
 function StartRound({ courses, communities, players, me, onStart, onCancel, initialEvent, roundsStats = [] }) {
   const [step, setStep] = useState(1);
   const [name, setName] = useState("");
@@ -2841,25 +3227,38 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
   const memberAnywhere = communities.some((c) => c.members.includes(me.id) || c.admin === me.id);
   const [communityId, setCommunityId] = useState(initialEvent?.communityId || (memberAnywhere ? communities[0]?.id : "libre"));
   const [guests, setGuests] = useState([]);      // invitados sin cuenta (solo ronda libre)
-  const [guestName, setGuestName] = useState("");
   const [teams, setTeams] = useState(initialEvent?.teams || [{ id: 1, start: 1, players: [], pairs: [] }]);
-  const [custom, setCustom] = useState(null);             // reglas personalizadas de esta ronda (null = las de la comunidad)
+  const [custom, setCustom] = useState(null);             // reglas personalizadas de esta ronda, como formulario (null = las de la comunidad)
   const [recorrido, setRecorrido] = useState(initialEvent?.recorrido || "18"); // hoyos habilitados hoy
   const fija = salidaFija(recorrido);                     // con una sola vuelta, todos salen por ella
 
   const course = courses.find((c) => c.id === courseId) || courses[0];
-  const community = communityId === "libre" ? LIBRE_COMMUNITY : (communities.find((c) => c.id === communityId) || communities[0] || LIBRE_COMMUNITY);
+  const comunidadDe = (id) => (id === "libre" ? LIBRE_COMMUNITY : (communities.find((c) => c.id === id) || communities[0] || LIBRE_COMMUNITY));
+  const community = comunidadDe(communityId);
+  // Lo personalizado parte de las reglas de la comunidad elegida: al cambiar de
+  // comunidad vuelve a partir de las nuevas, y no arrastra las de la anterior.
+  const elegirComunidad = (id) => { setCommunityId(id); if (custom) setCustom(formDeReglas(comunidadDe(id))); };
 
-  // pool: miembros de la comunidad; en ronda libre, usuarios con cuenta + invitados
+  /* De dónde salen los jugadores: en una comunidad, sus miembros (en botones);
+     en una ronda libre, cualquiera que tenga cuenta más los invitados, que son
+     demasiados para mostrarlos juntos: se buscan por el nombre. */
+  const libre = community.id === "libre";
   const memberPool = useMemo(() => {
-    if (community.id === "libre") {
-      const ids = [me.id, ...players.filter((p) => (p.cuenta || p.email) && p.id !== me.id).map((p) => p.id)];
-      return [...ids.map((id) => ({ id, name: resolveName(id, players) })), ...guests];
+    if (libre) {
+      const cuentas = cuentasParaBuscar(players);
+      if (!cuentas.some((c) => c.id === me.id)) cuentas.unshift({ id: me.id, name: resolveName(me.id, players) });
+      return [...cuentas, ...guests];
     }
     const ids = miembrosAlfabetico(community, players);
     if (!ids.includes(me.id)) ids.unshift(me.id);
     return ids.map((id) => ({ id, name: resolveName(id, players) }));
-  }, [community, players, me, guests]);
+  }, [libre, community, players, me, guests]);
+  // A la mano sin buscar: uno mismo, con quienes juega seguido y los invitados ya escritos.
+  const rapidos = useMemo(() => {
+    if (!libre) return [];
+    const deSiempre = companerosFrecuentes(me.id, roundsStats, 30).map((id) => memberPool.find((m) => m.id === id)).filter(Boolean).slice(0, 6);
+    return [memberPool.find((m) => m.id === me.id), ...deSiempre, ...guests].filter(Boolean);
+  }, [libre, memberPool, guests, me, roundsStats]);
 
   // Solo quien tiene cuenta puede anotar; los invitados no entran a la app.
   const hasAccount = (pid) => players.some((p) => p.id === pid && (p.cuenta || p.email));
@@ -2869,15 +3268,31 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
 
   const addTeam = () => setTeams([...teams, { id: teams.length + 1, start: 1, players: [], pairs: [] }]);
   const setTeam = (id, patch) => setTeams(teams.map((t) => (t.id === id ? { ...t, ...patch } : t)));
-  const togglePlayer = (tid, pid) => {
-    const t = teams.find((x) => x.id === tid);
-    const exists = t.players.find((p) => p.id === pid);
-    let players2;
-    if (exists) players2 = t.players.filter((p) => p.id !== pid);
-    else { if (t.players.length >= 5) return; players2 = [...t.players, { id: pid, name: memberPool.find((m) => m.id === pid)?.name || pid, hcp: hcpInicial(pid, players, roundsStats).hcp, gross: new Array(18).fill("") }]; }
+  const ponerJugadores = (t, lista) => {
     // el anotador sigue siendo válido si continúa en el equipo; si no, se recalcula
-    const keep = t.scorerId && (players2.some((p) => p.id === t.scorerId) || t.scorerId === me.id);
-    setTeam(tid, { players: players2, pairs: autoPairs(players2), scorerId: keep ? t.scorerId : defaultScorer(players2) });
+    const keep = t.scorerId && (lista.some((p) => p.id === t.scorerId) || t.scorerId === me.id);
+    setTeam(t.id, { players: lista, pairs: autoPairs(lista), scorerId: keep ? t.scorerId : defaultScorer(lista) });
+  };
+  const agregarJugador = (tid, { id, name }) => {
+    const t = teams.find((x) => x.id === tid);
+    if (t.players.length >= 5 || teams.some((x) => x.players.some((p) => p.id === id))) return;
+    ponerJugadores(t, [...t.players, { id, name, hcp: hcpInicial(id, players, roundsStats).hcp, gross: new Array(18).fill("") }]);
+  };
+  const quitarJugador = (tid, pid) => {
+    const t = teams.find((x) => x.id === tid);
+    ponerJugadores(t, t.players.filter((p) => p.id !== pid));
+  };
+  const togglePlayer = (tid, m) => (teams.find((x) => x.id === tid).players.some((p) => p.id === m.id) ? quitarJugador(tid, m.id) : agregarJugador(tid, m));
+  // Un invitado nuevo entra derecho al equipo donde se lo escribió.
+  const agregarInvitado = (tid, nombre) => {
+    const g = { id: "guest" + Date.now(), name: nombre, guest: true };
+    setGuests([...guests, g]);
+    agregarJugador(tid, g);
+  };
+  // Un equipo de más no dejaba empezar la ronda (se quedaba vacío) y no había cómo quitarlo.
+  const quitarEquipo = (t) => {
+    if (t.players.length && !window.confirm(`¿Quitar el Equipo ${t.id}?\n\nSus jugadores quedan libres para otro equipo.`)) return;
+    setTeams(teams.filter((x) => x.id !== t.id).map((x, i) => ({ ...x, id: i + 1 })));
   };
   const setHcp = (tid, pid, v) => {
     const t = teams.find((x) => x.id === tid);
@@ -2895,10 +3310,9 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
     if (players.length === 4) return [[players[0].id, players[1].id], [players[2].id, players[3].id]];
     return []; // 3 jugadores: sin parejas. 5: parejas rotativas (pendiente), se omite el concurso de parejas.
   };
-  const rules = custom
-    ? { rulePct: +custom.rulePct || 0, tokenValue: +custom.tokenValue || 0, bet: { front: +custom.front || 0, back: +custom.back || 0, match: +custom.match || 0, bye: +custom.bye || 0 }, medal: community.medal, regla8: !!custom.regla8, currency: community.currency, multiStroke: !!custom.multiStroke }
-    : { rulePct: community.rulePct, tokenValue: community.tokenValue, bet: community.bet, medal: community.medal, regla8: community.regla8, currency: community.currency, multiStroke: !!community.multiStroke };
-  rules.regla8Holes = ((community.regla8Map || {})[course?.id]) || [];
+  const propias = custom && course ? reglasDeForm(custom, community, course.id) : null;
+  const conReglas = { ...community, ...(propias || {}) };
+  const rules = reglasParaCalcular(conReglas, course?.id);
   // Con algún grupo de 1 o 2 jugadores, la ronda es SIMPLE: solo tarjeta, sin apuestas.
   const simpleMode = teams.some((t) => t.players.length < 3);
 
@@ -2908,7 +3322,7 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
   // si cierras la app, se sincroniza entre celulares y los demás participantes
   // con cuenta la ven y pueden anotar su equipo.
   const startRound = () => {
-    const nombre = name.trim() || (community.id === "libre" ? "Ronda libre" : "Ronda rápida") + " · " + date;
+    const nombre = name.trim() || (libre ? "Ronda libre" : "Ronda rápida") + " · " + date;
     const cuentas = [...new Set(teams.flatMap((t) => t.players.map((p) => p.id)).filter(hasAccount))];
     const invitados = guests.filter((g) => teams.some((t) => t.players.some((p) => p.id === g.id))).map((g) => ({ ...g, guest: true }));
     const ev = {
@@ -2917,7 +3331,12 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
       ...(esPorVuelta(recorrido) ? { recorrido } : {}),
       registered: [...cuentas, ...invitados.map((g) => g.id)],
       guests: invitados,
-      rules: { ...rules, regla8Map: community.regla8Map || {} },
+      /* Las reglas de una ronda libre van en `rules`: no hay comunidad de dónde
+         tomarlas. En una comunidad, la ronda guarda algo solo si se le cambiaron
+         las reglas (`reglasPropias`, igual que un evento). Antes se guardaban
+         en `rules` y nadie las leía: «Personalizar reglas» no hacía nada. */
+      ...(libre ? { rules: { ...rules, regla8Map: conReglas.regla8Map || {} } }
+        : propias && !mismasReglas(propias, community, course.id) ? { reglasPropias: propias, reglasAt: Date.now(), reglasPor: me.id } : {}),
       groups: teams.map((t, i) => ({
         id: i + 1, start: fija ?? t.start,
         playerIds: t.players.map((p) => p.id),
@@ -2956,14 +3375,14 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
             </select>
           </Field>
           <Field label="Comunidad">
-            <select style={inputStyle} value={communityId} onChange={(e) => setCommunityId(e.target.value)}>
+            <select style={inputStyle} value={communityId} onChange={(e) => elegirComunidad(e.target.value)}>
               <option value="libre">🕊️ Ronda libre — sin comunidad (100% hcp)</option>
               {communities.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.rulePct}% · {c.currency}{c.tokenValue}/token)</option>)}
             </select>
           </Field>
           {communityId === "libre" && (
             <div style={{ fontSize: 12.5, color: "#7a8780", margin: "-6px 0 12px" }}>
-              Juegas por fuera de las comunidades: hándicap al 100% (personalizable abajo), y en el siguiente paso puedes agregar invitados que no tienen cuenta.
+              Juegas por fuera de las comunidades: hándicap al 100% (personalizable abajo). En el siguiente paso buscas a cada jugador por su nombre; quien no tiene cuenta entra como invitado.
             </div>
           )}
           <Field label="Fecha"><input style={dateStyle} type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
@@ -2979,31 +3398,11 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
 
           {/* REGLAS DE LA RONDA: por defecto las de la comunidad, personalizables */}
           <label style={{ display: "flex", alignItems: "center", gap: 10, margin: "2px 0 10px", cursor: "pointer" }}>
-            <input type="checkbox" checked={!!custom} style={{ width: 18, height: 18 }}
-              onChange={(e) => setCustom(e.target.checked ? { rulePct: community.rulePct, tokenValue: community.tokenValue, front: community.bet.front, back: community.bet.back, match: community.bet.match, bye: community.bet.bye, regla8: community.regla8, multiStroke: !!community.multiStroke } : null)} />
+            <input data-personalizar-reglas type="checkbox" checked={!!custom} style={{ width: 18, height: 18, flex: "none" }}
+              onChange={(e) => setCustom(e.target.checked ? formDeReglas(community) : null)} />
             <span style={{ fontSize: 13.5 }}><b>Personalizar reglas</b> de esta ronda (si no, se usan las de {community.name}: {community.rulePct}% hcp)</span>
           </label>
-          {custom && (
-            <div style={{ padding: 12, background: C.cream, borderRadius: 12, marginBottom: 12 }}>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-                <Field label="% Hándicap a jugar"><input style={inputStyle} type="number" inputMode="numeric" value={custom.rulePct} onChange={(e) => setCustom({ ...custom, rulePct: e.target.value })} /></Field>
-                <Field label="Valor del token"><input style={inputStyle} type="number" inputMode="numeric" value={custom.tokenValue} onChange={(e) => setCustom({ ...custom, tokenValue: e.target.value })} /></Field>
-              </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 10 }}>
-                {[["front", "Front"], ["back", "Back"], ["match", "Match"], ["bye", "Bye"]].map(([k, l]) => (
-                  <Field key={k} label={l}><input style={inputStyle} type="number" inputMode="numeric" value={custom[k]} onChange={(e) => setCustom({ ...custom, [k]: e.target.value })} /></Field>
-                ))}
-              </div>
-              <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", marginBottom: 8 }}>
-                <input type="checkbox" checked={!!custom.multiStroke} onChange={(e) => setCustom({ ...custom, multiStroke: e.target.checked })} style={{ width: 18, height: 18 }} />
-                <span style={{ fontSize: 13 }}><b>Más de 1 stroke por hoyo</b>: con gaps mayores a 18 se dan 2 strokes en los hoyos de menor índice.</span>
-              </label>
-              <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
-                <input type="checkbox" checked={!!custom.regla8} onChange={(e) => setCustom({ ...custom, regla8: e.target.checked })} style={{ width: 18, height: 18 }} />
-                <span style={{ fontSize: 13 }}><b>Regla 8</b>: en los par 3 marcados, el stroke solo empata.</span>
-              </label>
-            </div>
-          )}
+          {custom && <CamposReglas f={custom} setF={setCustom} base={community} cancha={course} moneda={community.currency} />}
 
           <div style={{ fontSize: 13, color: "#7a8780", marginTop: 4 }}>Par {canchaDeLaFecha(course, recorrido).pars.reduce((a, b) => a + b, 0)} · {fija ? `Todos salen por el hoyo ${hoyoDeSalida(recorrido)}.` : "El hoyo de salida se elige por grupo en el siguiente paso."} Con grupos de 3 a 5 se juega Machetero; con 1 o 2 jugadores es una <b>ronda simple</b> (solo tarjeta, sin apuestas).</div>
           <div style={{ display: "flex", justifyContent: "space-between", marginTop: 20 }}>
@@ -3015,22 +3414,12 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
 
       {step === 2 && (
         <div>
-          {community.id === "libre" && (
-            <Card style={{ padding: 14, marginBottom: 12, background: C.cream }}>
-              <div style={{ fontSize: 12.5, fontWeight: 700, color: C.green, textTransform: "uppercase", marginBottom: 8 }}>Agregar invitado (sin cuenta)</div>
-              <div style={{ display: "flex", gap: 8 }}>
-                <input style={{ ...inputStyle, flex: 1 }} placeholder="Nombre del invitado" value={guestName}
-                  onChange={(e) => setGuestName(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter" && guestName.trim()) { setGuests([...guests, { id: "guest" + Date.now(), name: guestName.trim() }]); setGuestName(""); } }} />
-                <Btn variant="ghost" disabled={!guestName.trim()} onClick={() => { setGuests([...guests, { id: "guest" + Date.now(), name: guestName.trim() }]); setGuestName(""); }}>+ Agregar</Btn>
-              </div>
-              {guests.length > 0 && <div style={{ fontSize: 12.5, color: "#7a8780", marginTop: 8 }}>Invitados: {guests.map((g) => g.name).join(", ")} — tócalos abajo para sumarlos a un grupo.</div>}
-            </Card>
-          )}
           {teams.map((t) => (
-            <Card key={t.id} style={{ padding: 18, marginBottom: 14 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-                <div style={{ fontWeight: 700, fontFamily: "'Fraunces'", fontSize: 18, color: C.green }}>Equipo {t.id}</div>
+            <Card key={t.id} data-equipo={t.id} style={{ padding: 18, marginBottom: 14 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+                <div style={{ fontWeight: 700, fontFamily: "'Fraunces'", fontSize: 18, color: C.green, whiteSpace: "nowrap" }}>Equipo {t.id}
+                  {teams.length > 1 && <button type="button" onClick={() => quitarEquipo(t)} style={{ border: "none", background: "transparent", color: C.red, cursor: "pointer", fontSize: 12.5, fontWeight: 700, fontFamily: "'Spline Sans',sans-serif", marginLeft: 10, padding: "4px 0" }}>Quitar</button>}
+                </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <span style={{ fontSize: 12.5, fontWeight: 700, color: C.green }}>SALIDA</span>
                   {fija ? <Chip tone="neutral">Hoyo {hoyoDeSalida(recorrido)}</Chip> : [1, 10].map((h) => (
@@ -3039,25 +3428,37 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
                   ))}
                 </div>
               </div>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
-                {memberPool.map((m) => {
-                  const sel = t.players.find((p) => p.id === m.id);
-                  const taken = !sel && takenElsewhere(t.id, m.id);
-                  return <button key={m.id} disabled={taken} title={taken ? "Ya está en otro grupo" : ""} onClick={() => togglePlayer(t.id, m.id)} style={{
-                    border: `1.5px solid ${sel ? C.green : C.line}`, cursor: taken ? "not-allowed" : "pointer", borderRadius: 999, padding: "6px 13px", fontWeight: 600, fontSize: 13,
-                    background: sel ? C.green : "#fff", color: sel ? C.cream : taken ? "#c2c9c0" : C.ink, textDecoration: taken ? "line-through" : "none", opacity: taken ? .6 : 1 }}>{m.name}</button>;
-                })}
-              </div>
+              {libre ? (
+                <div style={{ marginBottom: 14 }}>
+                  {t.players.length >= 5
+                    ? <div style={{ fontSize: 13, color: "#7a8780" }}>El equipo ya tiene 5 jugadores, que es el máximo.</div>
+                    : <BuscadorJugador lista={memberPool} rapidos={rapidos} meId={me.id}
+                        ocupado={(id) => { const en = teams.find((x) => x.players.some((p) => p.id === id)); return !en ? "" : en.id === t.id ? "ya está" : `en el Equipo ${en.id}`; }}
+                        onElegir={(j) => agregarJugador(t.id, j)} onInvitado={(nombre) => agregarInvitado(t.id, nombre)} />}
+                </div>
+              ) : (
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
+                  {memberPool.map((m) => {
+                    const sel = t.players.find((p) => p.id === m.id);
+                    const taken = !sel && takenElsewhere(t.id, m.id);
+                    return <button key={m.id} disabled={taken} title={taken ? "Ya está en otro grupo" : ""} onClick={() => togglePlayer(t.id, m)} style={{
+                      border: `1.5px solid ${sel ? C.green : C.line}`, cursor: taken ? "not-allowed" : "pointer", borderRadius: 999, padding: "6px 13px", fontWeight: 600, fontSize: 13,
+                      background: sel ? C.green : "#fff", color: sel ? C.cream : taken ? "#c2c9c0" : C.ink, textDecoration: taken ? "line-through" : "none", opacity: taken ? .6 : 1 }}>{m.name}</button>;
+                  })}
+                </div>
+              )}
               {t.players.length > 0 && (
                 <div style={{ borderTop: `1px solid ${C.line}`, paddingTop: 12 }}>
-                  <div style={{ display: "grid", gridTemplateColumns: "1.4fr .7fr .7fr", gap: 8, fontSize: 12, color: "#7a8780", fontWeight: 700, marginBottom: 6 }}>
-                    <div>Jugador</div><div>Hándicap</div><div>Ajustado ({rules.rulePct}%)</div>
+                  <div style={{ display: "grid", gridTemplateColumns: COLS_EQUIPO, gap: 8, fontSize: 12, color: "#7a8780", fontWeight: 700, marginBottom: 6, alignItems: "end" }}>
+                    <div>{t.players.length === 1 ? "1 jugador" : `${t.players.length} jugadores`}</div><div>Hándicap</div><div>Ajustado ({rules.rulePct}%)</div><div />
                   </div>
                   {t.players.map((p) => (
-                    <div key={p.id} style={{ display: "grid", gridTemplateColumns: "1.4fr .7fr .7fr", gap: 8, alignItems: "center", marginBottom: 6 }}>
-                      <div style={{ fontWeight: 600 }}>{p.name}</div>
+                    <div key={p.id} data-en-equipo={p.id} style={{ display: "grid", gridTemplateColumns: COLS_EQUIPO, gap: 8, alignItems: "center", marginBottom: 6 }}>
+                      <div style={{ fontWeight: 600, minWidth: 0 }}>{guests.some((g) => g.id === p.id) ? "🎟️ " : ""}{p.name}{p.id === me.id ? " (tú)" : ""}</div>
                       <input style={{ ...inputStyle, padding: "8px 10px" }} type="number" value={p.hcp} onChange={(e) => setHcp(t.id, p.id, e.target.value === "" ? "" : parseInt(e.target.value))} />
                       <div style={{ fontWeight: 700, color: C.green }}>{p.hcp === "" || p.hcp == null ? "—" : adjustedHcp(p.hcp, rules.rulePct)}</div>
+                      <button type="button" onClick={() => quitarJugador(t.id, p.id)} title={`Quitar a ${p.name}`} aria-label={`Quitar a ${p.name}`}
+                        style={{ border: "none", background: C.creamDk, color: C.red, cursor: "pointer", borderRadius: 999, width: 32, height: 32, lineHeight: 1, fontSize: 14, fontWeight: 800, padding: 0 }}>✕</button>
                     </div>
                   ))}
                   {/* ANOTADOR DEL EQUIPO: solo quien tiene cuenta puede anotar */}
@@ -3128,9 +3529,9 @@ function StartRound({ courses, communities, players, me, onStart, onCancel, init
               )}
             </Card>
           ))}
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 6 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 6 }}>
             <Btn variant="ghost" onClick={addTeam}>+ Añadir equipo</Btn>
-            <div style={{ display: "flex", gap: 10 }}>
+            <div style={{ display: "flex", gap: 10, marginLeft: "auto" }}>
               <Btn variant="ghost" onClick={() => setStep(1)}>← Atrás</Btn>
               <Btn variant="gold" disabled={!canStep2} onClick={startRound}>Empezar ronda →</Btn>
             </div>
@@ -3936,7 +4337,10 @@ function SalidaEditable({ start, onChange, compacto = false }) {
 /* ---------------- GESTOR DE EVENTOS (inscripción → grupos → juego → consolidación) ---------------- */
 /* mode: "admin" = gestión desde la comunidad (sin llenado de scores);
    "play" = anotación de scores desde Iniciar Ronda. */
-function EventManager({ event, community, courses, players, me, setEvents, onSaveRound, onDeleteRound, onClose, mode = "admin", rounds = [], roundsStats = null }) {
+function EventManager({ event, community: comunidadBase, courses, players, me, setEvents, onSaveRound, onDeleteRound, onClose, mode = "admin", rounds = [], roundsStats = null }) {
+  // La comunidad con las reglas de ESTE evento, si tiene propias. Todo lo de
+  // abajo —strokes al anotar, resumen en vivo, consolidar— las toma de aquí.
+  const community = conReglasDelEvento(comunidadBase, event);
   // Para el hándicap de arranque valen todas las tarjetas, también las fechas
   // anteriores a la app: es de donde sale "con cuánto jugó la última vez".
   const tarjetas = roundsStats || rounds;
@@ -3976,6 +4380,8 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
   const [swapFor, setSwapFor] = useState(null);       // grupo con el panel de reemplazo abierto
   const [swapOut, setSwapOut] = useState("");
   const [swapIn, setSwapIn] = useState("");
+  const [swapInvitado, setSwapInvitado] = useState(null); // en una ronda libre también puede entrar alguien sin cuenta
+  const cerrarCambio = () => { setSwapFor(null); setSwapOut(""); setSwapIn(""); setSwapInvitado(null); };
   const [guestName, setGuestName] = useState("");     // invitado a agregar (no es de la comunidad)
   const [verIndices, setVerIndices] = useState(false);  // la tablita de índices de una fecha por vuelta
 
@@ -4199,8 +4605,10 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
       teams, eventName: event.name, createdBy: event.createdBy || me.id,
       // Si se jugó una vuelta dos veces, la fecha lo recuerda: todo lo que se
       // rehace después (auditoría, estadísticas, cara a cara) arma la misma tarjeta.
-      ...(esPorVuelta(event.recorrido) ? { recorrido: event.recorrido } : {}) };
-    const rules = { rulePct: community.rulePct, tokenValue: community.tokenValue, bet: community.bet, medal: community.medal, regla8: community.regla8, currency: community.currency, regla8Holes: ((community.regla8Map || {})[event.courseId]) || [], multiStroke: !!community.multiStroke };
+      ...(esPorVuelta(event.recorrido) ? { recorrido: event.recorrido } : {}),
+      // Y si tuvo reglas propias, también: los resultados dicen con cuáles se jugó.
+      ...(event.reglasPropias ? { reglasPropias: event.reglasPropias } : {}) };
+    const rules = reglasParaCalcular(community, event.courseId);
     const results = simpleMode
       ? computeSimpleRound(JSON.parse(JSON.stringify(evObj)), course, rules)
       : computeEvent(JSON.parse(JSON.stringify(evObj)), course, rules);
@@ -4280,6 +4688,14 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
       )}
     </div>
   );
+  /* Con qué reglas se juega (una ronda libre no tiene comunidad con qué comparar:
+     las suyas se eligen al armarla). Va debajo del encabezado y no adentro: el
+     encabezado se vuelve a armar en cada cambio y se perdería lo que se escribe. */
+  const tarjetaReglas = (compacta = false) => (comunidadBase.id === "libre" ? null : (
+    <ReglasDelEvento event={event} comunidad={comunidadBase} cancha={cancha} players={players} compacta={compacta}
+      puedeCambiar={organiza && event.status !== "cerrado"} hayScores={hayScores}
+      onGuardar={(reglas) => updateEvent({ reglasPropias: reglas, reglasAt: Date.now(), reglasPor: me.id })} />
+  ));
 
   // ---- render por estado ----
   if (event.status === "inscripcion") {
@@ -4290,12 +4706,14 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
     return (
       <div>
         <Head />
+        {tarjetaReglas()}
         <Card style={{ padding: 18, marginBottom: 14 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
             <div style={{ fontWeight: 700 }}>Inscritos ({registered.length})</div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <Btn variant="ghost" onClick={() => {
-                const msg = `⛳ *${community.name}* — nuevo evento:\n*${event.name}*\n📅 ${event.date} · ${course?.name || ""}\n\nInscríbete en la app: ${window.location.origin}${window.location.pathname}`;
+                const reglas = event.reglasPropias ? `\n⚙️ Reglas solo de este evento: ${textoReglas(event.reglasPropias, event.courseId, community.currency)}` : "";
+                const msg = `⛳ *${community.name}* — nuevo evento:\n*${event.name}*\n📅 ${event.date} · ${course?.name || ""}${reglas}\n\nInscríbete en la app: ${window.location.origin}${window.location.pathname}`;
                 window.open("https://wa.me/?text=" + encodeURIComponent(msg), "_blank");
               }}>📲 Avisar por WhatsApp</Btn>
               <Btn variant={iAmIn ? "danger" : "gold"} onClick={() => toggleRegister(me.id)}>{iAmIn ? "Salir del evento" : "Inscribirme"}</Btn>
@@ -4386,6 +4804,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
     return (
       <div>
         <Head />
+        {tarjetaReglas()}
         {!organiza && <Card style={{ padding: 18, color: "#7a8780" }}>{nombreOrganizador ? `${nombreOrganizador} (organiza) está armando los grupos.` : "El administrador está armando los grupos."}</Card>}
         {organiza && (
           <>
@@ -4535,6 +4954,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
       return (
         <div>
           <Head />
+          {tarjetaReglas(true)}
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
             <div>
               <div style={{ fontWeight: 700 }}>Grupo {g.id} · anotador: {anotadorValido(g) ? resolveName(g.scorerId, players) : "sin designar"}</div>
@@ -4577,9 +4997,10 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
                   {hoyos.length ? (
                     <><b style={{ color: C.green }}>Regla 8 activa</b> en {course?.name}: hoyos <b>{hoyos.join(", ")}</b>{course && course.hoyoReal ? " (en sus dos pasadas)" : ""}. Ahí el stroke solo sirve para llegar al par.</>
                   ) : (
-                    <><b style={{ color: C.gold }}>⚠️ La Regla 8 NO aplica hoy.</b> Está activada en la comunidad, pero nadie marcó en qué hoyos
+                    <><b style={{ color: C.gold }}>⚠️ La Regla 8 NO aplica hoy.</b> Está activada en {community.reglasPropias ? "las reglas de este evento" : community.id === "libre" ? "esta ronda" : "la comunidad"}, pero nadie marcó en qué hoyos
                       aplica para <b>{course?.name || "esta cancha"}</b>. Se marcan por cancha, porque los índices de dificultad cambian de una a otra.
-                      {admin && <> Un administrador puede marcarlos en <b>Comunidad → Reglas</b>.</>}</>
+                      {community.reglasPropias ? (organiza && <> Quien organiza los marca en <b>← Grupos → Cambiar</b>, en las reglas del evento.</>)
+                        : admin && community.id !== "libre" && <> Un administrador puede marcarlos en <b>Comunidad → Reglas</b>.</>}</>
                   )}
                 </div>
               </Card>
@@ -4647,7 +5068,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
                     </div>
                   );
                 })}
-                <div style={{ fontSize: 12, color: "#7a8780" }}>Cada uno entra con el hándicap de su última fecha jugada; corrígelo si hoy juega con otro ({community.rulePct}% según la regla de la comunidad). Los strokes por hoyo se recalculan al instante.</div>
+                <div style={{ fontSize: 12, color: "#7a8780" }}>Cada uno entra con el hándicap de su última fecha jugada; corrígelo si hoy juega con otro ({community.rulePct}% según {community.reglasPropias ? "las reglas de este evento" : community.id === "libre" ? "las reglas de la ronda" : "la regla de la comunidad"}). Los strokes por hoyo se recalculan al instante.</div>
               </div>
             )}
           </Card>
@@ -4729,6 +5150,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
     return (
       <div>
         <Head />
+        {tarjetaReglas()}
         {mode === "admin" && (
           <Card style={{ padding: 12, marginBottom: 12, background: C.cream }}>
             <div style={{ fontSize: 13, color: "#3a4a42" }}>ℹ️ Los scores se anotan desde <b>Iniciar Ronda</b> (cada anotador entra ahí desde su celular). Aquí puedes seguir el avance en vivo, gestionar las parejas y consolidar al final.</div>
@@ -4787,42 +5209,64 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
                 {canDraw && (swapFor === g.id ? (
                   <div style={{ marginTop: 10, padding: "10px 12px", background: C.cream, borderRadius: 12, border: `1.5px dashed ${C.redSoft}` }}>
                     <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 8 }}>↔ Reemplazar jugador (no llegó / cambio de último minuto)</div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                    <div style={{ display: "grid", gridTemplateColumns: community.id === "libre" ? "minmax(0,1fr)" : "1fr 1fr", gap: community.id === "libre" ? 0 : 10 }}>
                       <Field label="Sale">
                         <select style={{ ...inputStyle, padding: "8px 10px" }} value={swapOut} onChange={(e) => setSwapOut(e.target.value)}>
                           <option value="">Elegir…</option>
                           {g.playerIds.map((pid) => <option key={pid} value={pid}>{resolveName(pid, players)}</option>)}
                         </select>
                       </Field>
-                      <Field label="Entra">
-                        <select style={{ ...inputStyle, padding: "8px 10px" }} value={swapIn} onChange={(e) => setSwapIn(e.target.value)}>
-                          <option value="">Elegir…</option>
-                          {miembrosAlfabetico(community, players).filter((m) => !groups.some((gr) => gr.playerIds.includes(m))).map((pid) => (
-                            <option key={pid} value={pid}>{resolveName(pid, players)}</option>
-                          ))}
-                        </select>
-                      </Field>
+                      {/* En una comunidad entra otro miembro. En una ronda libre la
+                          lista salía siempre vacía (sus "miembros" son los que ya
+                          juegan): ahí se busca a cualquiera, o se pone un invitado. */}
+                      {community.id !== "libre" ? (
+                        <Field label="Entra">
+                          <select style={{ ...inputStyle, padding: "8px 10px" }} value={swapIn} onChange={(e) => setSwapIn(e.target.value)}>
+                            <option value="">Elegir…</option>
+                            {miembrosAlfabetico(community, players).filter((m) => !groups.some((gr) => gr.playerIds.includes(m))).map((pid) => (
+                              <option key={pid} value={pid}>{resolveName(pid, players)}</option>
+                            ))}
+                          </select>
+                        </Field>
+                      ) : swapIn ? (
+                        <div data-entra style={{ fontSize: 14, marginBottom: 14 }}>
+                          Entra <b>{swapInvitado ? `🎟️ ${swapInvitado.name}` : resolveName(swapIn, players)}</b>{" "}
+                          <button type="button" onClick={() => { setSwapIn(""); setSwapInvitado(null); }} style={{ ...enlaceStyle, marginLeft: 6 }}>Elegir a otro</button>
+                        </div>
+                      ) : (
+                        <div style={{ marginBottom: 14 }}>
+                          <BuscadorJugador etiqueta="Entra" lista={cuentasParaBuscar(players)} meId={me.id}
+                            ocupado={(id) => (groups.some((gr) => gr.playerIds.includes(id)) ? "ya está jugando" : "")}
+                            onElegir={(j) => setSwapIn(j.id)}
+                            onInvitado={(nombre) => { const inv = { id: "eguest" + Date.now(), name: nombre, guest: true }; setSwapInvitado(inv); setSwapIn(inv.id); }} />
+                        </div>
+                      )}
                     </div>
                     {swapOut && (g.scores[swapOut] || []).some((v) => v !== "" && v != null) && (
                       <div style={{ fontSize: 12.5, color: C.red, fontWeight: 600, marginBottom: 8 }}>Ojo: {resolveName(swapOut, players)} ya tiene scores anotados — se borrarán con el cambio.</div>
                     )}
                     <div style={{ display: "flex", justifyContent: "space-between" }}>
-                      <Btn variant="ghost" onClick={() => { setSwapFor(null); setSwapOut(""); setSwapIn(""); }}>Cancelar</Btn>
+                      <Btn variant="ghost" onClick={cerrarCambio}>Cancelar</Btn>
                       <Btn variant="gold" disabled={!swapOut || !swapIn} onClick={() => {
                         const playerIds = g.playerIds.map((id) => (id === swapOut ? swapIn : id));
                         const hcps = { ...g.hcps }; delete hcps[swapOut];
                         hcps[swapIn] = hcpInicial(swapIn, players, tarjetas).hcp;
                         const hcpsAt = { ...(g.hcpsAt || {}) }; delete hcpsAt[swapOut]; hcpsAt[swapIn] = Date.now();
                         const scores = { ...g.scores }; delete scores[swapOut];
-                        const scorerId = g.scorerId === swapOut ? swapIn : g.scorerId;
+                        // Si salió el anotador y quien entra no tiene cuenta, anota otro del grupo (o quien hizo el cambio).
+                        const scorerId = g.scorerId !== swapOut ? g.scorerId : tieneCuenta(swapIn) ? swapIn : playerIds.find(tieneCuenta) || me.id;
                         setGroup(g.id, { playerIds, hcps, hcpsAt, scores, scorerId, drawnOrder: null, drawnMode: null, fueraGvG: null });
-                        if (!registered.includes(swapIn)) updateEvent({ registered: [...registered, swapIn] });
-                        setSwapFor(null); setSwapOut(""); setSwapIn("");
+                        // Queda inscrito con su hora: si antes se había dado de baja, sin ella
+                        // la fusión con otro celular lo volvía a sacar de la lista.
+                        if (!registered.includes(swapIn)) updateEvent((ev) => ({ registered: [...(ev.registered || []), swapIn],
+                          regAt: { ...(ev.regAt || {}), [swapIn]: Date.now() },
+                          ...(swapInvitado ? { guests: [...(ev.guests || []), swapInvitado] } : {}) }));
+                        cerrarCambio();
                       }}>Confirmar cambio</Btn>
                     </div>
                   </div>
                 ) : (
-                  <button onClick={() => { setSwapFor(g.id); setSwapOut(""); setSwapIn(""); }} style={{ marginTop: 8, border: "none", background: "transparent", color: "#7a8780", fontWeight: 700, cursor: "pointer", fontSize: 12.5, fontFamily: "'Spline Sans',sans-serif", padding: 0 }}>↔ Cambiar jugador</button>
+                  <button onClick={() => { cerrarCambio(); setSwapFor(g.id); }} style={{ marginTop: 8, border: "none", background: "transparent", color: "#7a8780", fontWeight: 700, cursor: "pointer", fontSize: 12.5, fontFamily: "'Spline Sans',sans-serif", padding: 0 }}>↔ Cambiar jugador</button>
                 ))}
               </Card>
             );
@@ -4976,7 +5420,7 @@ function EventManager({ event, community, courses, players, me, setEvents, onSav
           </div>
           {roundSaved.results.simple
             ? <SimpleResults results={roundSaved.results} />
-            : <Results results={roundSaved.results} community={community} course={canchaDeLaFecha(cancha, roundSaved.recorrido)} />}
+            : <Results results={roundSaved.results} community={community} course={canchaDeLaFecha(cancha, roundSaved.recorrido)} ronda={roundSaved} />}
         </>
       )}
     </div>
@@ -5214,6 +5658,8 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
   const [creatingEvent, setCreatingEvent] = useState(false);
   const [editingRules, setEditingRules] = useState(false);
   const [evForm, setEvForm] = useState({ name: "", courseId: courses[0]?.id, date: new Date().toISOString().slice(0, 10) });
+  const [evReglas, setEvReglas] = useState(null);   // reglas solo para el evento que se está creando (null = las de la comunidad)
+  const [evSinNombre, setEvSinNombre] = useState(false);
   const [rankSort, setRankSort] = useState("rank");
   const [h2h, setH2h] = useState({ a: me.id, b: "" });
   const [h2hAbierta, setH2hAbierta] = useState(null);   // qué fecha muestra el hoyo a hoyo
@@ -5643,7 +6089,7 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
                   </div>
                   <div style={{ fontSize: 12.5, color: "#7a8780", textAlign: "center", marginTop: 10 }}>
                     Es un <b>match entre los dos, con hándicap</b>: el de hándicap más bajo juega scratch y el otro recibe la
-                    diferencia al {community.rulePct}% de la comunidad, repartida por stroke index. Cada fecha la gana quien
+                    diferencia al {community.rulePct}% de la comunidad{r.filas.some((f) => f.reglasPropias) ? " (o al de la fecha, si tuvo reglas propias)" : ""}, repartida por stroke index. Cada fecha la gana quien
                     ganó <b>más hoyos</b>, y ese es el número grande; los <b>hoyos ganados</b> son el acumulado de todas las fechas.
                   </div>
                 </Card>
@@ -5825,15 +6271,30 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
               </select>
             </Field>
             {esPorVuelta(evForm.recorrido) && <ExplicaRecorrido recorrido={evForm.recorrido} cancha={courses.find((c) => c.id === evForm.courseId)} />}
+            {/* Un evento puede tener sus propias reglas sin tocar las de la comunidad. */}
+            <label style={{ display: "flex", alignItems: "flex-start", gap: 10, margin: "2px 0 12px", cursor: "pointer" }}>
+              <input data-reglas-distintas type="checkbox" checked={!!evReglas} onChange={(e) => setEvReglas(e.target.checked ? formDeReglas(community) : null)} style={{ width: 18, height: 18, marginTop: 2, flex: "none" }} />
+              <span style={{ fontSize: 13.5, lineHeight: 1.45 }}>
+                <b>Usar reglas distintas en este evento</b>
+                <span style={{ display: "block", color: "#7a8780", fontSize: 12.5, marginTop: 2 }}>
+                  {evReglas ? `Valen solo para este evento: las de ${community.name} no cambian.`
+                    : `Si no, se juega con las de ${community.name}: ${textoReglas(community, evForm.courseId, cur)}.`}
+                </span>
+              </span>
+            </label>
+            {evReglas && <CamposReglas f={evReglas} setF={setEvReglas} base={community} cancha={courses.find((c) => c.id === evForm.courseId)} moneda={cur} />}
             <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8 }}>
               <Btn variant="ghost" onClick={() => setCreatingEvent(false)}>Cancelar</Btn>
               <Btn onClick={() => {
-                if (!evForm.name.trim()) return;
+                if (!evForm.name.trim()) { setEvSinNombre(true); return; }
+                const propias = evReglas ? reglasDeForm(evReglas, community, evForm.courseId) : null;
                 const ev = { id: "ev" + Date.now(), communityId: community.id, courseId: evForm.courseId, date: evForm.date, name: evForm.name.trim(), status: "inscripcion", createdBy: me.id, registered: [], groups: [], resultsRoundId: null,
-                  ...(esPorVuelta(evForm.recorrido) ? { recorrido: evForm.recorrido } : {}) };
+                  ...(esPorVuelta(evForm.recorrido) ? { recorrido: evForm.recorrido } : {}),
+                  ...(propias && !mismasReglas(propias, community, evForm.courseId) ? { reglasPropias: propias, reglasAt: Date.now(), reglasPor: me.id } : {}) };
                 setEvents((prev) => [ev, ...prev]); setCreatingEvent(false); setManagingEventId(ev.id);
               }}>Crear evento</Btn>
             </div>
+            {evSinNombre && !evForm.name.trim() && <div style={{ color: C.red, fontSize: 13, fontWeight: 600, marginTop: 8, textAlign: "right" }}>Falta el nombre del evento (arriba).</div>}
           </Card>
         ) : (
           <div>
@@ -5845,7 +6306,7 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
                     ? "Cualquier miembro puede organizar una fecha: la creas, cierras la inscripción, armas los grupos (a mano o al azar), designas anotadores y consolidas."
                     : "Los administradores crean los eventos; tú te inscribes."}
               </div>
-              {puedoCrearFecha && <Btn variant="gold" onClick={() => { setEvForm({ name: "", courseId: courses[0]?.id, date: new Date().toISOString().slice(0, 10) }); setCreatingEvent(true); }}>+ Crear evento</Btn>}
+              {puedoCrearFecha && <Btn variant="gold" onClick={() => { setEvForm({ name: "", courseId: courses[0]?.id, date: new Date().toISOString().slice(0, 10) }); setEvReglas(null); setEvSinNombre(false); setCreatingEvent(true); }}>+ Crear evento</Btn>}
             </div>
             {commEvents.length === 0 ? <Card style={{ padding: 22, color: "#7a8780" }}>No hay eventos activos. {puedoCrearFecha ? "Crea el primero." : ""}</Card> : (
               <div style={{ display: "grid", gap: 10 }}>
@@ -5855,7 +6316,7 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
                   return (
                     <Card key={e.id} style={{ padding: 16, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                       <div>
-                        <div style={{ fontWeight: 700 }}>{e.name} <Chip tone={tone}>{lbl}</Chip></div>
+                        <div style={{ fontWeight: 700 }}>{e.name} <Chip tone={tone}>{lbl}</Chip>{e.reglasPropias && <> <Chip tone="neutral">⚙️ Reglas propias</Chip></>}</div>
                         <div style={{ color: "#7a8780", fontSize: 13, marginTop: 2 }}>{co?.name}{esPorVuelta(e.recorrido) ? ` (${RECORRIDOS[e.recorrido].corto.toLowerCase()})` : ""} · {e.date} · {(e.registered || []).length} inscritos</div>
                       </div>
                       <Btn variant={e.status === "cerrado" ? "ghost" : "primary"} onClick={() => setManagingEventId(e.id)}>{e.status === "inscripcion" ? "Inscribirme / Gestionar" : "Gestionar"}</Btn>
@@ -5890,7 +6351,7 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
                           courseName={courses.find((x) => x.id === r.courseId)?.name} />
                       </div>
                       <div style={{ marginTop: 14 }}>
-                        {r.results.simple ? <SimpleResults results={r.results} /> : <Results results={r.results} community={community} course={canchaDe(courses, r)} />}
+                        {r.results.simple ? <SimpleResults results={r.results} /> : <Results results={r.results} community={community} course={canchaDe(courses, r)} ronda={r} />}
                       </div>
                     </div>
                   )}

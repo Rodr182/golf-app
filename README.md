@@ -111,6 +111,22 @@ a la siguiente con **Siguiente tarjeta**, y cuando todas están completas se
 calculan los resultados. Jugando solo o en pareja no hay apuestas: se guarda
 como *ronda simple* (tarjeta y estadísticas).
 
+**A quién se puede poner.** En la ronda de una comunidad, a sus miembros, con un
+toque. En una ronda libre, a cualquiera que tenga cuenta: como ya son muchas para
+mostrarlas juntas, se **buscan por el nombre** —o el apellido, o una parte, con
+tildes o sin ellas—. Sin escribir nada quedan a la mano uno mismo y las personas
+con quienes juega seguido (las de su mismo grupo en sus últimas fechas). Quien no
+tiene cuenta se escribe en la misma casilla y entra como **invitado**. Dos que se
+llaman igual salen con su segundo apellido.
+
+**Con qué reglas.** Las de la comunidad, o las de siempre en una ronda libre
+(100% y token de 1). Con **Personalizar reglas** la ronda usa las suyas: ver
+«Reglas distintas para un evento».
+
+Si alguien no llegó, **↔ Cambiar jugador** pone a otro en su lugar: en una
+comunidad, a otro miembro; en una ronda libre se busca igual que al armarla, y
+también puede entrar un invitado.
+
 ## Si se cae la señal en la cancha
 
 Lo que se anota se guarda **primero en el propio celular** y después se sube.
@@ -254,7 +270,8 @@ Puntos donde la planilla es explícita y la app los sigue:
   base)`, con base = el hándicap reducido más bajo (del grupo en los concursos
   internos, del evento en los generales).
   El **porcentaje no está fijo**: lo define cada comunidad en **⚙️ Reglas**, y
-  una ronda suelta puede usar el suyo propio.
+  un evento o una ronda suelta pueden usar el suyo propio (ver «Reglas distintas
+  para un evento»).
 - **Hándicap positivo**: quien juega bajo par le da strokes a la cancha. Se
   carga **en negativo** (+2 se escribe `-2`) y ahí la reducción se **divide**
   en vez de multiplicar: `-2` al 75% queda en `-3`. Multiplicar acercaría el
@@ -276,6 +293,37 @@ Puntos donde la planilla es explícita y la app los sigue:
   **grupo de cuatro**. Si hay **más grupos de 3 que de 4** no se presta: cada
   grupo juega con 3 scores (ver «Grupos de 3 y de 5»).
 
+## Reglas distintas para un evento
+
+Un evento se juega con las reglas de su comunidad. Para que uno use otras —un
+clásico con el token más alto, una fecha al 100%, un torneo con Medal— se marca
+**Usar reglas distintas en este evento** al crearlo. El formulario arranca con
+las de la comunidad y se cambia lo que haga falta: el porcentaje de hándicap, el
+token, los caminos, el Medal, si hay más de un stroke por hoyo y la Regla 8 con
+sus hoyos en la cancha de ese día. Un campo en blanco vale lo de la comunidad.
+
+- Valen **solo para ese evento**. Las de la comunidad no cambian, y los demás
+  eventos siguen con ellas.
+- Las pone quien organiza el evento o un administrador, y mientras no esté
+  cerrado las puede **cambiar** o **volver a las de la comunidad**. Con golpes ya
+  anotados también: no se borran, pero los strokes y los resultados se calculan
+  de nuevo, y la app lo avisa.
+- Las ve todo el mundo: en la lista de eventos («⚙️ Reglas propias»), en el
+  evento —en dorado, lo que cambia—, al anotar, en los resultados, en la
+  auditoría y en los mensajes de WhatsApp.
+- La moneda, los miembros y el armado de grupos son siempre los de la comunidad,
+  y la plata de esa fecha va a su Money List como la de cualquier otra.
+- Si la comunidad cambia sus reglas después, el evento que tiene las suyas **se
+  queda con ellas**.
+
+**Personalizar reglas**, al armar una ronda rápida de la comunidad, hace lo mismo
+con esa ronda.
+
+Por dentro, las reglas van en el evento (`reglasPropias`, con la hora en que se
+pusieron y quién) y pasan a la fecha al consolidar. La hora hace que, si alguien
+sigue anotando con las anteriores, al juntarse los dos celulares ganen las más
+nuevas.
+
 ## Fechas organizadas por los miembros
 
 Por defecto, las fechas de una comunidad las crean sus administradores. En
@@ -287,7 +335,8 @@ administrador con esa fecha:
 - inscribir a otros miembros y agregar invitados, y retirar inscritos;
 - cerrar la inscripción y armar los grupos, **a mano o al azar**;
 - designar y cambiar a los anotadores, corregir salidas y reemplazar jugadores;
-- elegir los hoyos habilitados y consolidar los resultados.
+- elegir los hoyos habilitados y consolidar los resultados;
+- usar reglas distintas solo en esa fecha (ver «Reglas distintas para un evento»).
 
 **Reabrir** una fecha ya cerrada y la **auditoría** siguen siendo solo de los
 administradores. Los demás miembros se inscriben (o se retiran ellos mismos) y
