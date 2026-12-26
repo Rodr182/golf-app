@@ -354,11 +354,10 @@ nuevas.
 
 ## Fechas organizadas por los miembros
 
-Por defecto, las fechas de una comunidad las crean sus administradores. En
-**⚙️ Reglas → Cualquier miembro puede organizar fechas**, el administrador
-deja que cualquier miembro cree una. Quien la crea **la organiza** —la fecha lo
-dice arriba: «Organiza Diego Guinea»— y puede hacer lo mismo que un
-administrador con esa fecha:
+**Cualquier miembro puede crear un evento** en su comunidad, en **Eventos →
++ Crear evento**. Quien lo crea **lo organiza** —el evento lo dice arriba:
+«Organiza Diego Guinea»— y puede hacer lo mismo que un administrador con esa
+fecha:
 
 - inscribir a otros miembros y agregar invitados, y retirar inscritos;
 - cerrar la inscripción y armar los grupos, **a mano o al azar**;
@@ -368,9 +367,36 @@ administrador con esa fecha:
 - usar reglas distintas solo en esa fecha (ver «Reglas distintas para un evento»).
 
 **Reabrir** una fecha ya cerrada y la **auditoría** siguen siendo solo de los
-administradores. Los demás miembros se inscriben (o se retiran ellos mismos) y
-miran. Si el administrador vuelve a apagar el permiso, los miembros dejan de ver
-**+ Crear evento**.
+administradores, que además pueden manejar o eliminar cualquier evento. Los
+demás miembros se inscriben (o se retiran ellos mismos) y miran.
+
+Si una comunidad prefiere que los creen solo sus administradores, uno de ellos
+desmarca **⚙️ Reglas → Cualquier miembro puede crear eventos**, y los miembros
+dejan de ver **+ Crear evento**.
+
+Al principio era al revés: venía cerrado y había que abrirlo. Por eso la
+comunidad guarda dos datos: vale `soloAdminsCrean`, y `miembrosOrganizan` se
+sigue escribiendo solo para los celulares con la versión anterior. El «no» que
+algunas tenían guardado de antes no cuenta: se escribía al tocar cualquier otra
+regla, sin que nadie lo hubiera decidido.
+
+### No puede haber dos eventos iguales
+
+Con todos creando, dos personas podrían armar el mismo evento sin saberlo y los
+inscritos quedarían repartidos. Por eso en una comunidad **no puede haber dos el
+mismo día en la misma cancha**: al elegir la fecha, la app muestra el que ya
+existe, quién lo organiza y cuántos van, y lleva a él.
+
+- Da igual cómo esté el que ya existe: con la inscripción abierta, en juego o
+  cerrado. Uno eliminado no cuenta.
+- **En otra cancha** sí se puede (a veces unos juegan en Lima y otros en Asia),
+  pero avisa y pregunta antes de crearlo.
+- Las **rondas rápidas** no cuentan: son de un grupo suelto y puede haber varias
+  el mismo día. También sirven para una segunda vuelta en la misma cancha.
+- Antes de crear se mira la nube, así que vale aunque otro lo haya creado hace
+  unos segundos. Si dos personas lo crean en el mismo instante, o una de ellas
+  sin señal, quedan los dos: la lista y el evento avisan que está **repetido**, y
+  quien creó el que sobra (o un administrador) lo quita con **🗑 Eliminar**.
 
 Las rondas rápidas de una comunidad funcionan igual: quien la empezó la puede
 consolidar.

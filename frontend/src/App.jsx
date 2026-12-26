@@ -133,6 +133,12 @@ const fechaCorta = (d) => {
   const corta = `${+m[3]} ${MESES_CORTOS[+m[2] - 1] || m[2]}`;
   return m[1] === String(new Date().getFullYear()) ? corta : `${corta} ${m[1]}`;
 };
+/* Hoy, según el celular ("2026-12-26"). toISOString() da el día de Londres: en Perú,
+   desde las 7 de la noche ya es mañana, y el evento nacía con el día equivocado. */
+const hoyISO = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
 const sumRange = (a, i, j) => a.slice(i, j).reduce((s, x) => s + x, 0);
 
 /* Se apunta el hoyo todo el que iguala el mejor neto (la Regla 8 ya viene
@@ -1635,6 +1641,22 @@ function siLlego(ev, pid, opciones = {}) {
    fusión y llega a todos. La app oculta lo marcado. */
 const marcarBorrado = (x) => ({ ...x, _deleted: true, _rev: (x._rev || 0) + 1 });
 const vivos = (lista) => (lista || []).filter((x) => x && !x._deleted);
+/* ---- CREAR EVENTOS ----
+   Cualquier miembro puede crear uno, y lo organiza. Una comunidad puede dejarlo solo a
+   sus administradores en ⚙️ Reglas. Al principio era al revés: venía cerrado, y como el
+   «no» se guardaba al tocar cualquier otra regla, quedó escrito en comunidades donde nadie
+   lo había decidido. Por eso la restricción va en un dato nuevo (`soloAdminsCrean`); el de
+   antes (`miembrosOrganizan`) solo se escribe, para los celulares con la versión anterior. */
+const miembrosCreanEventos = (c) => !(c && c.soloAdminsCrean);
+/* Con todos creando, dos personas podrían armar el mismo evento sin saberlo y los
+   inscritos quedarían repartidos. En una comunidad no puede haber dos el mismo día en la
+   misma cancha, esté como esté el que ya existe. En otra cancha sí (a veces unos juegan en
+   Lima y otros en Asia), pero se avisa. Las rondas rápidas no cuentan: son de un grupo
+   suelto y puede haber varias el mismo día. */
+function eventosDeEseDia(events, cid, fecha, courseId) {
+  const delDia = vivos(events).filter((e) => e.communityId === cid && !e.quick && !!fecha && e.date === fecha);
+  return { igual: delDia.find((e) => e.courseId === courseId) || null, otros: delDia.filter((e) => e.courseId !== courseId) };
+}
 // Comunidades: gana la versión con _rev mayor, pero SIEMPRE se unen las
 // postulaciones y los bloqueados — así una postulación no se pierde si un
 // admin edita las reglas al mismo tiempo.
@@ -1890,6 +1912,18 @@ function reintentarGuardado() {
 }
 
 const store = CLOUD ? cloudStore : localStore;
+
+/* Los eventos de una comunidad como están AHORA en la nube. Lo que hay en pantalla se
+   refresca cada 15 segundos: alcanza para mirar, pero no para saber si otro miembro acaba
+   de crear el mismo evento. Sin señal, o si demora, no trae nada y se decide con lo que hay. */
+async function eventosAhora(cid) {
+  if (!CLOUD || navigator.onLine === false) return [];
+  try {
+    const leer = sb.from("collections").select("value").eq("key", claveDe(RAIZ_EVENTOS, { communityId: cid })).maybeSingle();
+    const { data } = await Promise.race([leer, new Promise((listo) => setTimeout(() => listo({}), 3000))]);
+    return data && Array.isArray(data.value) ? data.value : [];
+  } catch { return []; }
+}
 
 /* Lo que de la sesión NO viaja en la lista compartida de jugadores: esa
    lista la lee cualquier cuenta. El correo, la contraseña y la fecha de
@@ -3501,7 +3535,7 @@ const COLS_EQUIPO = "minmax(0,1.4fr) minmax(58px,.7fr) minmax(58px,.7fr) 32px";
 function StartRound({ courses, communities, players, me, onStart, onCancel, initialEvent, roundsStats = [] }) {
   const [step, setStep] = useState(1);
   const [name, setName] = useState("");
-  const [date, setDate] = useState(initialEvent?.date || new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(initialEvent?.date || hoyISO());
   const [courseId, setCourseId] = useState(initialEvent?.courseId || courses[0]?.id);
   // Si no perteneces a ninguna comunidad, la ronda libre es la opción por defecto
   const memberAnywhere = communities.some((c) => c.members.includes(me.id) || c.admin === me.id);
@@ -5732,7 +5766,7 @@ function CommunityRulesEditor({ community, courses, onCancel, onSave }) {
     medalTokens: community.medal?.tokens || 0, medalPct: community.medal?.rulePct || 100, regla8: !!community.regla8,
     multiStroke: !!community.multiStroke,
     armado: modoArmado(community),
-    miembrosOrganizan: !!community.miembrosOrganizan,
+    miembrosOrganizan: miembrosCreanEventos(community),
   });
   const [map, setMap] = useState(community.regla8Map || {});
   const [rk, setRk] = useState({ wMoney: rankWeights(community).pctMoney, wPart: rankWeights(community).pctPart });
@@ -5788,11 +5822,11 @@ function CommunityRulesEditor({ community, courses, onCancel, onSave }) {
       <label style={{ display: "flex", alignItems: "flex-start", gap: 10, marginBottom: 10, cursor: "pointer" }}>
         <input data-miembros-organizan type="checkbox" checked={f.miembrosOrganizan} onChange={(e) => setF({ ...f, miembrosOrganizan: e.target.checked })} style={{ width: 18, height: 18, marginTop: 2 }} />
         <span style={{ fontSize: 13.5 }}>
-          <b>Cualquier miembro puede organizar fechas</b>: crea la fecha, cierra la inscripción, arma los grupos (a mano o al azar), designa anotadores y consolida.
+          <b>Cualquier miembro puede crear eventos</b>: quien lo crea lo organiza. Cierra la inscripción, arma los grupos (a mano o al azar), designa anotadores y consolida.
           <span style={{ display: "block", color: "#7a8780", fontSize: 12.5, marginTop: 2 }}>
             {f.miembrosOrganizan
-              ? "Activada: todos los miembros ven «+ Crear evento». Reabrir una fecha cerrada y la auditoría siguen siendo de los administradores."
-              : "Desactivada: solo los administradores crean fechas."}
+              ? "Activado: todos los miembros ven «+ Crear evento». Reabrir un evento cerrado y la auditoría siguen siendo de los administradores."
+              : "Desactivado: solo los administradores crean eventos."}
           </span>
         </span>
       </label>
@@ -5866,7 +5900,8 @@ function CommunityRulesEditor({ community, courses, onCancel, onSave }) {
           medal: { tokens: +f.medalTokens || 0, rulePct: +f.medalPct || 100 },
           regla8: !!f.regla8, regla8Map: map, multiStroke: !!f.multiStroke,
           // `prefer4` queda por compatibilidad con versiones viejas de la app.
-          armado: f.armado, prefer4: f.armado !== "4y3o5", miembrosOrganizan: !!f.miembrosOrganizan,
+          armado: f.armado, prefer4: f.armado !== "4y3o5",
+          soloAdminsCrean: !f.miembrosOrganizan, miembrosOrganizan: !!f.miembrosOrganizan,
           rank: { wMoney: +rk.wMoney || 0, wPart: +rk.wPart || 0 },
           pozo: pz.filter((c) => (c.name || "").trim()).map((c) => ({ name: c.name.trim(), pct: +c.pct || 0 })),
         })}>Guardar reglas</Btn>
@@ -5945,16 +5980,42 @@ function MatchHoyoAHoyo({ m, nA, nB }) {
   );
 }
 
-function CommunityDetail({ community, rounds, roundsStats, players, communities, me, events, setEvents, courses, onUpdateCommunity, onSaveRound, onDeleteRound, onBack, onStartRound, initialEventId }) {
+/* El evento que ya hay ese día, con la puerta para ir a él. Sale al crear uno (el mismo no
+   se puede; en otra cancha solo se avisa) y cuando, por crearlos dos personas a la vez,
+   quedaron dos iguales. */
+const ESTADO_EVENTO = { inscripcion: ["Inscripción", "gold"], grupos: ["Armando grupos", "gold"], jugando: ["En juego", "green"], cerrado: ["Cerrado", "neutral"] };
+function EventosDeEseDia({ titulo, eventos, nota, freno, players, courses, onVer }) {
+  return (
+    <div data-ya-hay={freno ? "igual" : "otro"} role="status" style={{ border: `1.5px solid ${freno ? C.redSoft : C.gold}`, borderRadius: 12, padding: "12px 14px", marginBottom: 14, fontSize: 13, lineHeight: 1.5, color: "#5c6b63" }}>
+      <div style={{ fontWeight: 700, fontSize: 13.5, color: freno ? C.red : C.green }}>{titulo}</div>
+      {eventos.map((e) => {
+        const [lbl, tone] = ESTADO_EVENTO[e.status] || ["—", "neutral"], n = (e.registered || []).length;
+        return (
+          <div key={e.id} style={{ marginTop: 7 }}>
+            <b style={{ color: C.ink }}>{e.name}</b> <Chip tone={tone}>{lbl}</Chip>
+            <div style={{ fontSize: 12.5, color: "#7a8780" }}>
+              {courses.find((c) => c.id === e.courseId)?.name}{e.createdBy ? ` · organiza ${resolveName(e.createdBy, players)}` : ""} · {n} inscrito{n === 1 ? "" : "s"}
+            </div>
+            <button type="button" onClick={() => onVer(e.id)} style={{ marginTop: 4, border: "none", background: "transparent", color: C.green, cursor: "pointer", padding: "5px 0", fontWeight: 700, fontSize: 13, textDecoration: "underline", fontFamily: "'Spline Sans',sans-serif" }}>Ver ese evento →</button>
+          </div>
+        );
+      })}
+      <div style={{ marginTop: 5 }}>{nota}</div>
+    </div>
+  );
+}
+
+function CommunityDetail({ community, rounds, roundsStats, players, communities, me, events, eventsAll, setEvents, courses, onUpdateCommunity, onSaveRound, onDeleteRound, onBack, onStartRound, initialEventId }) {
   const [tab, setTab] = useState(initialEventId ? "eventos" : "jugadores");
   const enCelular = useMedia("(max-width: 680px)");
   const [openRound, setOpenRound] = useState(null);
   const [managingEventId, setManagingEventId] = useState(initialEventId || null);
   const [creatingEvent, setCreatingEvent] = useState(false);
   const [editingRules, setEditingRules] = useState(false);
-  const [evForm, setEvForm] = useState({ name: "", courseId: courses[0]?.id, date: new Date().toISOString().slice(0, 10) });
+  const [evForm, setEvForm] = useState({ name: "", courseId: courses[0]?.id, date: hoyISO() });
   const [evReglas, setEvReglas] = useState(null);   // reglas solo para el evento que se está creando (null = las de la comunidad)
-  const [evSinNombre, setEvSinNombre] = useState(false);
+  const [evIntento, setEvIntento] = useState(false);   // ya tocó «Crear evento»: se le dice qué falta
+  const [evCreando, setEvCreando] = useState(false);
   const [rankSort, setRankSort] = useState("rank");
   const [h2h, setH2h] = useState({ a: me.id, b: "" });
   const [h2hAbierta, setH2hAbierta] = useState(null);   // qué fecha muestra el hoyo a hoyo
@@ -5971,13 +6032,36 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
   const commEvents = events.filter((e) => e.communityId === community.id);
   const iAmAdmin = isAdmin(community, me.id);
   const isOwner = community.admin === me.id;
-  /* Crear una fecha: los administradores siempre; los miembros, si la
-     comunidad lo permite (⚙️ Reglas → "Cualquier miembro puede organizar
-     fechas"). Quien la crea la organiza: cierra la inscripción, arma los
-     grupos, designa anotadores y consolida. Reabrir y auditar siguen siendo
-     de los administradores. */
-  const puedoCrearFecha = iAmAdmin || (!!community.miembrosOrganizan && (community.members || []).includes(me.id));
+  /* Crear un evento: cualquier miembro, salvo que la comunidad lo deje solo a sus
+     administradores (⚙️ Reglas → «Cualquier miembro puede crear eventos»). Quien lo crea
+     lo organiza: cierra la inscripción, arma los grupos, designa anotadores y consolida.
+     Reabrir y auditar siguen siendo de los administradores. */
+  const puedoCrearFecha = iAmAdmin || (miembrosCreanEventos(community) && (community.members || []).includes(me.id));
   const managingEvent = commEvents.find((e) => e.id === managingEventId);
+  const verEvento = (id) => { setCreatingEvent(false); setManagingEventId(id); };
+  const nombreCancha = (id) => courses.find((c) => c.id === id)?.name || "esa cancha";
+  const eseDia = eventosDeEseDia(commEvents, community.id, evForm.date, evForm.courseId);
+  const leFaltaAlEvento = !evForm.name.trim() ? "Falta el nombre del evento (arriba)." : !evForm.date ? "Falta la fecha del evento (arriba)." : "";
+  // Dos iguales que se crearon a la vez: cada uno avisa del otro, mientras no esté cerrado.
+  const repetidoDe = (e) => (e.quick || e.status === "cerrado" ? null
+    : eventosDeEseDia(commEvents.filter((x) => x.id !== e.id), community.id, e.date, e.courseId).igual);
+  const crearEvento = async () => {
+    setEvIntento(true);
+    if (leFaltaAlEvento || eseDia.igual) return;
+    // Otro miembro pudo crear el mismo hace unos segundos: se mira la nube antes.
+    setEvCreando(true);
+    const nube = await eventosAhora(community.id);
+    setEvCreando(false);
+    if (nube.length) setEvents((prev) => mergeEvents(prev, nube));
+    const { igual, otros } = eventosDeEseDia(mergeEvents(eventsAll, nube), community.id, evForm.date, evForm.courseId);
+    if (igual) return;   // el aviso sale solo: ese evento acaba de llegar a la lista
+    if (otros.length && !window.confirm(`El ${fechaCorta(evForm.date)} ya hay otro evento: «${otros[0].name}», en ${nombreCancha(otros[0].courseId)}.\n\n¿Crear uno más, en ${nombreCancha(evForm.courseId)}?`)) return;
+    const propias = evReglas ? reglasDeForm(evReglas, community, evForm.courseId) : null;
+    const ev = { id: "ev" + Date.now(), communityId: community.id, courseId: evForm.courseId, date: evForm.date, name: evForm.name.trim(), status: "inscripcion", createdBy: me.id, registered: [], groups: [], resultsRoundId: null,
+      ...(esPorVuelta(evForm.recorrido) ? { recorrido: evForm.recorrido } : {}),
+      ...(propias && !mismasReglas(propias, community, evForm.courseId) ? { reglasPropias: propias, reglasAt: Date.now(), reglasPor: me.id } : {}) };
+    setEvents((prev) => [ev, ...prev]); verEvento(ev.id);
+  };
 
   const toggleAdmin = (pid) => {
     const admins = community.admins || [];
@@ -6022,7 +6106,6 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
       border: "none", cursor: "pointer", padding: "9px 16px", borderRadius: 10, fontWeight: 700, fontSize: 14,
       fontFamily: "'Spline Sans',sans-serif", background: tab === id ? C.green : "transparent", color: tab === id ? C.cream : C.green }}>{label}</button>
   );
-  const EVSTATUS = { inscripcion: ["Inscripción", "gold"], grupos: ["Armando grupos", "gold"], jugando: ["En juego", "green"], cerrado: ["Cerrado", "neutral"] };
 
   return (
     <div>
@@ -6125,7 +6208,7 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
               </div>
             </Card>
           )}
-          {isOwner && <div style={{ fontSize: 13, color: "#7a8780", marginBottom: 10 }}>Como dueño, puedes nombrar administradores (pueden crear eventos, editar reglas y gestionar jugadores).</div>}
+          {isOwner && <div style={{ fontSize: 13, color: "#7a8780", marginBottom: 10 }}>Como dueño, puedes nombrar administradores (pueden manejar cualquier evento, editar reglas y gestionar jugadores).</div>}
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(220px,1fr))", gap: 10 }}>
             {miembrosAlfabetico(community, players).map((id) => {
               const owner = community.admin === id;
@@ -6549,7 +6632,11 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
 
       {tab === "eventos" && (
         managingEvent ? (
-          <EventManager event={managingEvent} community={community} courses={courses} players={[...players, ...(managingEvent.guests || [])]} me={me} setEvents={setEvents} rounds={rounds} roundsStats={roundsStats} onSaveRound={onSaveRound} onDeleteRound={onDeleteRound} onClose={() => setManagingEventId(null)} />
+          <>
+            {repetidoDe(managingEvent) && <EventosDeEseDia freno titulo={`Hay otro evento igual el ${fechaCorta(managingEvent.date)}`} eventos={[repetidoDe(managingEvent)]}
+              nota="Que quede uno solo: el que sobra lo quita quien lo creó, o un administrador, con «🗑 Eliminar»." players={players} courses={courses} onVer={verEvento} />}
+            <EventManager key={managingEvent.id} event={managingEvent} community={community} courses={courses} players={[...players, ...(managingEvent.guests || [])]} me={me} setEvents={setEvents} rounds={rounds} roundsStats={roundsStats} onSaveRound={onSaveRound} onDeleteRound={onDeleteRound} onClose={() => setManagingEventId(null)} />
+          </>
         ) : creatingEvent ? (
           <Card style={{ padding: 22, maxWidth: 520 }}>
             <div style={{ fontFamily: "'Fraunces'", fontWeight: 600, fontSize: 20, color: C.green, marginBottom: 14 }}>Nuevo evento</div>
@@ -6560,6 +6647,13 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
               </select>
             </Field>
             <Field label="Fecha"><input style={dateStyle} type="date" value={evForm.date} onChange={(e) => setEvForm({ ...evForm, date: e.target.value })} /></Field>
+            {eseDia.igual ? (
+              <EventosDeEseDia freno titulo={`Ya hay un evento el ${fechaCorta(evForm.date)} en ${nombreCancha(evForm.courseId)}`} eventos={[eseDia.igual]}
+                nota="No puede haber dos iguales: entra a ese o elige otra fecha." players={players} courses={courses} onVer={verEvento} />
+            ) : eseDia.otros.length > 0 && (
+              <EventosDeEseDia titulo={`El ${fechaCorta(evForm.date)} ya hay otro evento, en otra cancha`} eventos={eseDia.otros}
+                nota="Si es el mismo, no crees otro: entra a ese." players={players} courses={courses} onVer={verEvento} />
+            )}
             <Field label="Hoyos habilitados" hint="Si una vuelta está cerrada por mantenimiento, se juega la otra dos veces. Se puede cambiar después, mientras la fecha no esté cerrada.">
               <select style={inputStyle} value={evForm.recorrido || "18"} onChange={(e) => setEvForm({ ...evForm, recorrido: e.target.value })}>
                 {Object.entries(RECORRIDOS).map(([k, v]) => <option key={k} value={k}>{v.nombre}</option>)}
@@ -6579,40 +6673,39 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
             </label>
             {evReglas && <CamposReglas f={evReglas} setF={setEvReglas} base={community} cancha={courses.find((c) => c.id === evForm.courseId)} moneda={cur} />}
             <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8 }}>
-              <Btn variant="ghost" onClick={() => setCreatingEvent(false)}>Cancelar</Btn>
-              <Btn onClick={() => {
-                if (!evForm.name.trim()) { setEvSinNombre(true); return; }
-                const propias = evReglas ? reglasDeForm(evReglas, community, evForm.courseId) : null;
-                const ev = { id: "ev" + Date.now(), communityId: community.id, courseId: evForm.courseId, date: evForm.date, name: evForm.name.trim(), status: "inscripcion", createdBy: me.id, registered: [], groups: [], resultsRoundId: null,
-                  ...(esPorVuelta(evForm.recorrido) ? { recorrido: evForm.recorrido } : {}),
-                  ...(propias && !mismasReglas(propias, community, evForm.courseId) ? { reglasPropias: propias, reglasAt: Date.now(), reglasPor: me.id } : {}) };
-                setEvents((prev) => [ev, ...prev]); setCreatingEvent(false); setManagingEventId(ev.id);
-              }}>Crear evento</Btn>
+              <Btn variant="ghost" disabled={evCreando} onClick={() => setCreatingEvent(false)}>Cancelar</Btn>
+              <Btn disabled={evCreando || !!eseDia.igual} onClick={crearEvento}>{evCreando ? "Creando…" : "Crear evento"}</Btn>
             </div>
-            {evSinNombre && !evForm.name.trim() && <div style={{ color: C.red, fontSize: 13, fontWeight: 600, marginTop: 8, textAlign: "right" }}>Falta el nombre del evento (arriba).</div>}
+            {(eseDia.igual || (evIntento && leFaltaAlEvento)) && (
+              <div style={{ color: C.red, fontSize: 13, fontWeight: 600, marginTop: 8, textAlign: "right" }}>
+                {eseDia.igual ? "Ya hay un evento ese día en esa cancha (arriba)." : leFaltaAlEvento}
+              </div>
+            )}
           </Card>
         ) : (
           <div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, flexWrap: "wrap", gap: 8 }}>
               <div style={{ fontSize: 13, color: "#7a8780", flex: "1 1 240px", lineHeight: 1.5 }}>
                 {iAmAdmin
-                  ? (community.miembrosOrganizan ? "Crea eventos y los miembros se inscriben. Cualquier miembro también puede organizar una fecha." : "Crea eventos y los miembros se inscriben.")
+                  ? (miembrosCreanEventos(community) ? "Cualquier miembro puede crear un evento y los demás se inscriben. Si prefieres que solo los creen los administradores, cámbialo en ⚙️ Reglas."
+                    : "Aquí solo los administradores crean eventos; los miembros se inscriben. Se puede abrir a todos en ⚙️ Reglas.")
                   : puedoCrearFecha
-                    ? "Cualquier miembro puede organizar una fecha: la creas, cierras la inscripción, armas los grupos (a mano o al azar), designas anotadores y consolidas."
+                    ? "Cualquier miembro puede crear un evento. Si lo creas tú, lo organizas: cierras la inscripción, armas los grupos (a mano o al azar), designas anotadores y consolidas."
                     : "Los administradores crean los eventos; tú te inscribes."}
               </div>
-              {puedoCrearFecha && <Btn variant="gold" onClick={() => { setEvForm({ name: "", courseId: courses[0]?.id, date: new Date().toISOString().slice(0, 10) }); setEvReglas(null); setEvSinNombre(false); setCreatingEvent(true); }}>+ Crear evento</Btn>}
+              {puedoCrearFecha && <Btn variant="gold" onClick={() => { setEvForm({ name: "", courseId: courses[0]?.id, date: hoyISO() }); setEvReglas(null); setEvIntento(false); setCreatingEvent(true); }}>+ Crear evento</Btn>}
             </div>
             {commEvents.length === 0 ? <Card style={{ padding: 22, color: "#7a8780" }}>No hay eventos activos. {puedoCrearFecha ? "Crea el primero." : ""}</Card> : (
               <div style={{ display: "grid", gap: 10 }}>
                 {commEvents.map((e) => {
-                  const [lbl, tone] = EVSTATUS[e.status] || ["—", "neutral"];
+                  const [lbl, tone] = ESTADO_EVENTO[e.status] || ["—", "neutral"];
                   const co = courses.find((c) => c.id === e.courseId);
                   return (
                     <Card key={e.id} style={{ padding: 16, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                       <div>
                         <div style={{ fontWeight: 700 }}>{e.name} <Chip tone={tone}>{lbl}</Chip>{e.reglasPropias && <> <Chip tone="neutral">⚙️ Reglas propias</Chip></>}</div>
                         <div style={{ color: "#7a8780", fontSize: 13, marginTop: 2 }}>{co?.name}{esPorVuelta(e.recorrido) ? ` (${RECORRIDOS[e.recorrido].corto.toLowerCase()})` : ""} · {e.date} · {(e.registered || []).length} inscritos</div>
+                        {repetidoDe(e) && <div data-repetido style={{ color: C.red, fontSize: 12.5, fontWeight: 600, marginTop: 3 }}>Repetido: hay otro igual ese día.</div>}
                       </div>
                       <Btn variant={e.status === "cerrado" ? "ghost" : "primary"} onClick={() => setManagingEventId(e.id)}>{e.status === "inscripcion" ? "Inscribirme / Gestionar" : "Gestionar"}</Btn>
                     </Card>
@@ -7668,6 +7761,7 @@ export default function App() {
             communities={communities}
             me={me}
             events={events}
+            eventsAll={eventsAll}
             setEvents={setEvents}
             courses={courses}
             initialEventId={eventJump}

@@ -3,7 +3,7 @@
 // anotadores y consolida. Con 10 = 4+3+3 hay más grupos de 3 que de 4: en
 // Grupos vs. Grupos cada grupo juega con 3 y en el de 4 sale uno POR SORTEO,
 // que queda guardado y no se repite. Reabrir y auditar siguen siendo del admin.
-// Y sin el permiso de la comunidad, un miembro no puede crear fechas.
+// Y si la comunidad lo deja solo a sus administradores, un miembro no puede crear.
 import { chromium } from "playwright";
 const BASE = "http://localhost:4173";
 const shots = process.env.SHOTS_DIR || ".";
@@ -69,39 +69,44 @@ await aLaComunidad();
 for (let i = 0; i < 2; i++) { const ac = page.locator('button:has-text("Aceptar")'); if (await ac.count()) { await ac.first().click(); await page.waitForTimeout(300); } }
 const ID = { rodrigo: await idDe("Rodrigo"), diego: await idDe("Diego"), pepe: await idDe("Pepe") };
 
-console.log("=== 1. POR DEFECTO, SOLO LOS ADMINISTRADORES CREAN FECHAS ===");
+console.log("=== 1. POR DEFECTO, CUALQUIER MIEMBRO CREA EVENTOS ===");
 await abrirReglas();
 {
   T("Reglas: el armado por defecto es «de 4, y si no se llena, de 3»", await page.locator("select[data-armado]").inputValue() === "4y3");
   const txt = await texto();
   T("y lo explica con ejemplos (10 → 4+3+3, 13 → 4+3+3+3)", /10 inscritos → 1 grupo de 4 · 2 grupos de 3; 13 → 1 grupo de 4 · 3 grupos de 3/.test(txt),
     (txt.match(/Ejemplos:[^\n]*/) || [])[0]);
-  T("«Cualquier miembro puede organizar fechas» viene apagado", !(await page.locator("input[data-miembros-organizan]").isChecked()));
+  T("«Cualquier miembro puede crear eventos» viene encendido", await page.locator("input[data-miembros-organizan]").isChecked());
 }
 await page.screenshot({ path: `${shots}/org-0-reglas.png`, fullPage: true });
 await page.click('button:has-text("Cancelar")');
 await comoUsuario("b@t.com");
 await aEventos();
+T("Diego (miembro) ve «+ Crear evento» en una comunidad recién creada", await page.locator('button:has-text("+ Crear evento")').count() === 1);
+
+console.log("\n=== 2. EL ADMIN PUEDE DEJARLO SOLO A LOS ADMINISTRADORES, Y VOLVER A ABRIRLO ===");
+const permitir = async (si) => {
+  await comoUsuario("a@t.com");
+  await aLaComunidad();
+  await abrirReglas();
+  await page.locator("input[data-miembros-organizan]").setChecked(si);
+  const txt = await texto();
+  await page.click('button:has-text("Guardar reglas")');
+  await page.waitForTimeout(400);
+  return txt;
+};
+T("al desmarcarlo dice qué pasa", /Desactivado: solo los administradores crean eventos/.test(await permitir(false)));
+await comoUsuario("b@t.com");
+await aEventos();
 {
   const txt = await texto();
-  T("Diego (miembro) no ve «+ Crear evento»", await page.locator('button:has-text("+ Crear evento")').count() === 0);
+  T("Diego ya no ve «+ Crear evento»", await page.locator('button:has-text("+ Crear evento")').count() === 0);
   T("y se le dice que los crean los administradores", /Los administradores crean los eventos/.test(txt));
 }
-
-console.log("\n=== 2. EL ADMIN LO PERMITE EN REGLAS ===");
-await comoUsuario("a@t.com");
-await aLaComunidad();
-await abrirReglas();
-await page.locator("input[data-miembros-organizan]").check();
-{
-  const txt = await texto();
-  T("al marcarlo explica qué sigue siendo del admin", /Reabrir una fecha cerrada y la auditoría siguen siendo de los administradores/.test(txt));
-}
-await page.click('button:has-text("Guardar reglas")');
-await page.waitForTimeout(400);
+T("al volver a marcarlo explica qué sigue siendo del admin", /Reabrir un evento cerrado y la auditoría siguen siendo de los administradores/.test(await permitir(true)));
 {
   const c = await comunidad();
-  T("queda guardado en la comunidad", c && c.miembrosOrganizan === true && c.armado === "4y3", JSON.stringify({ miembrosOrganizan: c?.miembrosOrganizan, armado: c?.armado }));
+  T("queda guardado en la comunidad", c && c.soloAdminsCrean === false && c.miembrosOrganizan === true && c.armado === "4y3", JSON.stringify({ soloAdminsCrean: c?.soloAdminsCrean, miembrosOrganizan: c?.miembrosOrganizan, armado: c?.armado }));
 }
 
 console.log("\n=== 3. DIEGO CREA LA FECHA E INSCRIBE ===");
@@ -109,8 +114,8 @@ await comoUsuario("b@t.com");
 await aEventos();
 {
   const txt = await texto();
-  T("ahora Diego sí ve «+ Crear evento»", await page.locator('button:has-text("+ Crear evento")').count() === 1);
-  T("y se le explica lo que puede hacer", /Cualquier miembro puede organizar una fecha/.test(txt));
+  T("Diego vuelve a ver «+ Crear evento»", await page.locator('button:has-text("+ Crear evento")').count() === 1);
+  T("y se le explica lo que puede hacer", /Cualquier miembro puede crear un evento\. Si lo creas tú, lo organizas/.test(txt));
 }
 await page.click('button:has-text("+ Crear evento")');
 await page.fill('input[placeholder*="Fecha 5"]', "Sábado KFB");
@@ -338,15 +343,15 @@ await page.waitForTimeout(400);
   T(`y que en el grupo de 4 no contó ${nombreFuera} (sorteo)`, txt.includes(`no contó ${nombreFuera} (sorteo)`));
 }
 
-console.log("\n=== 10. SIN EL PERMISO, EL MIEMBRO YA NO CREA FECHAS ===");
-await aLaComunidad();
-await abrirReglas();
-await page.locator("input[data-miembros-organizan]").uncheck();
-await page.click('button:has-text("Guardar reglas")');
-await page.waitForTimeout(400);
+console.log("\n=== 10. LA MISMA FECHA NO SE PUEDE CREAR DOS VECES ===");
 await comoUsuario("b@t.com");
 await aEventos();
-T("Diego ya no ve «+ Crear evento»", await page.locator('button:has-text("+ Crear evento")').count() === 0);
+await page.click('button:has-text("+ Crear evento")');
+await page.waitForTimeout(200);
+T("aunque ya esté cerrada, avisa que ese día ya hay una en esa cancha", /Ya hay un evento el .* en Golf Los Inkas\s+Sábado KFB\s+Cerrado/.test(await texto()) && await page.locator('button:text-is("Crear evento")').isDisabled());
+await page.fill('input[type="date"]', "2030-01-05");
+await page.waitForTimeout(150);
+T("en otra fecha, sí", !/Ya hay un evento/.test(await texto()) && await page.locator('button:text-is("Crear evento")').isEnabled());
 
 console.log("\nerrores JS:", errors.length, errors.slice(0, 3));
 console.log(fallos === 0 && errors.length === 0 ? "RESULTADO: todo correcto" : `RESULTADO: ${fallos} fallo(s), ${errors.length} error(es) JS`);

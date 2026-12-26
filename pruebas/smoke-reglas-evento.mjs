@@ -146,6 +146,7 @@ await aEventos();
 await page.click('button:has-text("+ Crear evento")');
 T("la casilla no quedó marcada del evento anterior", !(await page.locator("[data-reglas-distintas]").isChecked()));
 await page.fill('input[placeholder*="Fecha 5"]', "Sábado normal");
+await page.fill('input[type="date"]', new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10));   // otro día: no puede haber dos iguales
 // Marcarla y no cambiar nada es lo mismo que no marcarla.
 await page.locator("[data-reglas-distintas]").check();
 await page.click('button:text-is("Crear evento")');

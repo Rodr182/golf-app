@@ -229,6 +229,7 @@ await page.waitForSelector("text=Money List");
 await page.click('button:has-text("Eventos")');
 await page.click('button:has-text("+ Crear evento")');
 await page.fill('input[placeholder*="Fecha 5"]', "Domingo");
+await page.fill('input[type="date"]', new Date(Date.now() + 864e5).toISOString().slice(0, 10));   // otro día: no puede haber dos iguales
 await page.locator('select:has(option[value="vuelta"])').selectOption("vuelta");
 await page.waitForTimeout(200);
 {

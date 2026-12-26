@@ -188,7 +188,7 @@ async function preparar(browser) {
     if (!(await ac.count())) break;
     await ac.first().click(); await page.waitForTimeout(250);
   }
-  // Los miembros pueden organizar fechas (para el video 5).
+  // Los miembros pueden crear eventos (viene así; hace falta para el video 5).
   await page.locator('button:has-text("⚙️ Reglas")').first().click();
   await page.locator("input[data-miembros-organizan]").check();
   await page.click('button:has-text("Guardar reglas")');

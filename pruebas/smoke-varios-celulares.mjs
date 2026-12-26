@@ -5,72 +5,20 @@
 // consolida, se reabre para sacar a otro más y se vuelve a consolidar: a todos les
 // queda el resultado corregido.
 //
-// La nube es de mentira y vive en esta prueba: la app se compila en una carpeta
-// temporal con una dirección inventada, así que no hay forma de tocar la base real
-// (ni se toca config.js). No usa el servidor de vista previa ni BASE_URL.
+// La nube es de mentira (nube-de-mentira.mjs): no hay forma de tocar la base real. No usa
+// el servidor de vista previa ni BASE_URL.
 //
 //   VERSION_ANTERIOR=<commit> node pruebas/smoke-varios-celulares.mjs
 // deja al anotador del grupo del ausente con esa versión de la app, como cuando se
 // publica un cambio con la ronda en marcha.
 import { chromium } from "playwright";
-import { execFileSync, execSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { extname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { abrirApp, celular as abrirCelular, espera, nubeDeMentira } from "./nube-de-mentira.mjs";
 
-const RAIZ = fileURLToPath(new URL("..", import.meta.url));
 const shots = process.env.SHOTS_DIR || ".";
-const NUBE = "https://nube-de-prueba.invalid";
-const dir = mkdtempSync(join(tmpdir(), "golf-varios-"));
 let fallos = 0;
 const T = (n, ok, d = "") => { if (!ok) fallos++; console.log(`${ok ? "✓" : "✗ FALLA"}  ${n}${d ? " — " + d : ""}`); };
 const igual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const espera = (ms) => new Promise((r) => setTimeout(r, ms));
-
-/* ---- compilar la app apuntando a la nube de mentira ---- */
-function compilar(nombre, version) {
-  const d = join(dir, nombre);
-  if (version) { execSync(`mkdir -p "${d}" && git -C "${RAIZ}" archive ${version.replace(/[^\w./-]/g, "")} frontend | tar x -C "${d}" --strip-components=1`); }
-  else ["index.html", "package.json", "vite.config.js", "src", "public"].forEach((f) => cpSync(join(RAIZ, "frontend", f), join(d, f), { recursive: true }));
-  writeFileSync(join(d, "src", "config.js"), `export const SUPABASE_URL = "${NUBE}";\nexport const SUPABASE_ANON_KEY = "clave-de-prueba";\n`);
-  symlinkSync(join(RAIZ, "frontend", "node_modules"), join(d, "node_modules"));
-  execFileSync(process.execPath, [join(RAIZ, "frontend", "node_modules", "vite", "bin", "vite.js"), "build", "--logLevel", "error"], { cwd: d, env: { ...process.env, VITE_LOCAL: "" } });
-  return join(d, "dist");
-}
-const TIPOS = { ".html": "text/html", ".js": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json" };
-const servir = (carpeta) => new Promise((listo) => {
-  const s = createServer((q, r) => {
-    const ruta = join(carpeta, decodeURIComponent(q.url.split("?")[0]).replace(/\.\./g, "").replace(/\/$/, "/index.html"));
-    if (!existsSync(ruta)) { r.writeHead(404); r.end(); return; }
-    r.writeHead(200, { "content-type": TIPOS[extname(ruta)] || "application/octet-stream" }); r.end(readFileSync(ruta));
-  }).listen(0, "127.0.0.1", () => listo({ url: `http://127.0.0.1:${s.address().port}/`, cerrar: () => s.close() }));
-});
-
-/* ---- la nube: una tabla de filas (clave → valor), con la demora de un celular en la cancha ---- */
-const filas = new Map(); let escrituras = 0, choques = 0;
-const pon = (clave, valor, hora = "2026-12-22T12:00:00+00:00") => filas.set(clave, { value: JSON.stringify(valor), updated_at: hora });
-const lee = (clave) => (filas.has(clave) ? JSON.parse(filas.get(clave).value) : null);
-const CABECERAS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*", "content-type": "application/json" };
-async function nube(route) {
-  const q = route.request(), u = new URL(q.url());
-  if (q.method() === "OPTIONS") return route.fulfill({ status: 204, headers: CABECERAS });
-  await espera(40 + Math.random() * 160);
-  const responde = (cuerpo, status = 200) => route.fulfill({ status, headers: CABECERAS, body: JSON.stringify(cuerpo) }).catch(() => {});
-  if (u.pathname !== "/rest/v1/collections") return responde({});
-  if (q.method() === "POST") { const f = [].concat(q.postDataJSON())[0]; pon(f.key, f.value, f.updated_at); escrituras++; return responde(null, 201); }
-  const filtro = u.searchParams.get("key") || "";
-  if (q.method() === "PATCH") {   // guardar solo si nadie guardó desde que se leyó
-    const k = filtro.slice(3), f = q.postDataJSON(), hora = (u.searchParams.get("updated_at") || "").slice(3);
-    if (!filas.has(k) || filas.get(k).updated_at !== hora) { choques++; return responde([]); }
-    pon(k, f.value, f.updated_at); escrituras++; return responde([{ key: k }]);
-  }
-  const claves = filtro.startsWith("eq.") ? [filtro.slice(3)]
-    : filtro.startsWith("like.") ? [...filas.keys()].filter((k) => k.startsWith(filtro.slice(5).replace(/%$/, "")))
-      : (filtro.match(/"([^"]+)"|[\w:]+/g) || []).slice(1).map((k) => k.replace(/"/g, ""));
-  return responde(claves.filter((k) => filas.has(k)).map((k) => ({ key: k, value: lee(k), updated_at: filas.get(k).updated_at })));
-}
+const nube = nubeDeMentira(), { pon, lee, cuenta } = nube;
 
 /* ---- la fecha: 4+4+3, Hugo no llegó ---- */
 const JUG = ["Ana Ríos", "Beto Salas", "Carlos Vera", "Dante Muñoz", "Eva Paz", "Fabio Lira", "Gino Mora", "Hugo Nieto", "Iván Osorio", "Jorge Pinto", "Kike Quiroz"]
@@ -88,18 +36,7 @@ const enLaNube = () => lee("gb_events_v1:c1")[0];
 const browser = await chromium.launch({ executablePath: "/opt/pw-browsers/chromium" });
 const errores = [];
 async function celular(quien, base, entrar) {
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
-  // Nada sale de aquí: solo esta app y la nube de mentira.
-  await ctx.route((u) => !u.href.startsWith(base), (r) => (r.request().url().startsWith(NUBE) ? nube(r) : r.abort()));
-  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url"), vence = Math.floor(Date.now() / 1000) + 86400;
-  const user = { id: quien, aud: "authenticated", role: "authenticated", email: `${quien}@prueba.invalid`, user_metadata: {}, app_metadata: {} };
-  const sesion = { access_token: `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: quien, exp: vence, role: "authenticated" })}.${b64({ x: 1 })}`, refresh_token: "r", token_type: "bearer", expires_in: 86400, expires_at: vence, user };
-  await ctx.addInitScript((s) => {
-    localStorage.setItem("sb-nube-de-prueba-auth-token", JSON.stringify(s));
-    // La puesta al día de cada 15 segundos, a un segundo para no esperar tanto.
-    const real = window.setInterval; window.setInterval = (f, ms, ...r) => real(f, ms === 15000 ? 1000 : ms, ...r);
-  }, sesion);
-  const page = await ctx.newPage(); page.setDefaultTimeout(10000);
+  const page = await abrirCelular(browser, nube, base, quien);
   page.on("pageerror", (e) => errores.push(`${quien}: ${e.message}`)); page.on("dialog", (d) => d.accept());
   await page.goto(base); await page.waitForSelector('button:text-is("Salir")');
   const nav = async (l) => { await page.locator(`button:has(span:text-is("${l}"))`).last().click(); await espera(200); };
@@ -142,8 +79,7 @@ async function anotar(c) {
 
 /* ---- la prueba ---- */
 const vieja = process.env.VERSION_ANTERIOR || "";
-const [nuevaDist, viejaDist] = [compilar("nueva"), vieja ? compilar("vieja", vieja) : null];
-const web = await servir(nuevaDist), webVieja = viejaDist ? await servir(viejaDist) : null;
+const web = await abrirApp(), webVieja = vieja ? await abrirApp(vieja) : null;
 try {
   const [organiza, a1, a2, a3] = await Promise.all([celular("u3", web.url, "organizar"), celular("u1", web.url), celular("u5", (webVieja || web).url), celular("u9", web.url)]);
   T(`Cuatro celulares abiertos en la misma fecha${vieja ? " (el del Grupo 2, con la versión anterior)" : ""}`, igual(await organiza.ve(), await a2.ve()));
@@ -165,8 +101,8 @@ try {
   T("Hugo no volvió a aparecer ni un instante", reaparece.length === 0, reaparece.length ? `a los ${reaparece[0]} ms` : "");
 
   // Que todos terminen de ponerse al día; después, nadie debería seguir escribiendo.
-  await espera(4000); const antes = escrituras; await espera(3500);
-  T("Al calmarse, ningún celular sigue escribiendo", escrituras === antes, `${escrituras} guardados en total; ${choques} veces dos celulares guardaban a la vez y ninguno pisó al otro`);
+  await espera(4000); const antes = cuenta.escrituras; await espera(3500);
+  T("Al calmarse, ningún celular sigue escribiendo", cuenta.escrituras === antes, `${cuenta.escrituras} guardados en total; ${cuenta.choques} veces dos celulares guardaban a la vez y ninguno pisó al otro`);
   const e = enLaNube(), gente = e.groups.map((g) => g.playerIds.join("+")).join(" | ");
   T("En la nube: Hugo fuera, Dante en el Grupo 3, nadie repetido", gente === "u1+u2+u3 | u5+u6+u7 | u9+u10+u11+u4" && !e.registered.includes("u8"), gente);
   const pantallas = await Promise.all([organiza, a1, a2, a3].map((c) => c.ve()));
@@ -211,6 +147,5 @@ try {
   T("Sin errores en ninguna pantalla", !errores.length, errores.join(" / "));
 } catch (e) { T("se detuvo", false, e.message.split("\n").slice(0, 4).join(" ") + "\n" + (e.stack || "").split("\n").filter((l) => /varios-celulares/.test(l)).slice(0, 3).join("\n")); }
 await browser.close(); web.cerrar(); if (webVieja) webVieja.cerrar();
-rmSync(dir, { recursive: true, force: true });
 console.log(fallos ? `\n${fallos} FALLA(S)` : "\nTodo pasó.");
 process.exit(fallos ? 1 : 0);
