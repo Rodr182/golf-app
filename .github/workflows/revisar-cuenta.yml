@@ -5,10 +5,10 @@
 # nadie —ni el administrador— puede leerla.
 #
 # Lo que sí dice: si la cuenta existe, si confirmó su correo, cuándo entró por
-# última vez, si le queda alguna sesión abierta (desde ahí puede cambiar su
-# contraseña en el perfil, sin correo) y cuándo salió su último correo de
-# recuperación. Esa hora solo se anota si el correo SALIÓ: si la persona lo pidió
-# y está vacía, el servicio de correo no lo mandó (ver más abajo quién lo manda).
+# última vez y cuándo salió su último correo de recuperación (y si ese enlace
+# sigue sin usar). Con eso se distingue "nunca lo pidió" de "salió y no le llegó".
+# También cómo entró a cada sesión que sigue abierta: desde una de esas puede
+# cambiar su contraseña en el perfil, sin correo y sin saber la anterior.
 name: Revisar una cuenta
 
 on:
@@ -70,7 +70,7 @@ jobs:
                            confirmation_sent_at,
                            banned_until,
                            deleted_at,
-                           (select count(*) from auth.sessions s where s.user_id = users.id) as sesiones_abiertas
+                           coalesce(recovery_token, '') <> '' as enlace_de_recuperacion_sin_usar
                     from auth.users
                     where lower(email) = lower(\$mail\$${EMAIL}\$mail\$);")
           echo "$resp"
@@ -78,6 +78,23 @@ jobs:
             || { echo "ERROR de la base"; exit 1; }
           echo "$resp" | jq -e 'length > 0' > /dev/null \
             || echo ">> No existe ninguna cuenta con ese email. Puede estar escrito distinto: revisa el listado de abajo."
+
+          echo ""
+          echo "== Sus sesiones abiertas: cuándo y cómo entró =="
+          # como_entro: password = con su contraseña; recovery u otp = con el enlace
+          # del correo. Del equipo, solo de qué tipo es.
+          q "select s.created_at as entro, s.refreshed_at as ultimo_uso,
+                    (select string_agg(distinct a.authentication_method, ', ') from auth.mfa_amr_claims a where a.session_id = s.id) as como_entro,
+                    case when s.user_agent ~* 'iphone|ipad' then 'iPhone o iPad'
+                         when s.user_agent ~* 'android' then 'Android' else 'otro' end as equipo
+             from auth.sessions s join auth.users u on u.id = s.user_id
+             where lower(u.email) = lower(\$mail\$${EMAIL}\$mail\$) order by s.created_at;"
+
+          echo ""
+          echo "== Lo último que hizo con su cuenta =="
+          q "select l.created_at as cuando, l.payload->>'action' as que, l.payload->'traits'->>'provider' as con
+             from auth.audit_log_entries l join auth.users u on l.payload->>'actor_id' = u.id::text
+             where lower(u.email) = lower(\$mail\$${EMAIL}\$mail\$) order by l.created_at desc limit 25;"
 
           echo ""
           echo "== Emails parecidos (por si se registró con otro) =="
@@ -89,13 +106,14 @@ jobs:
           echo ""
           echo "== Cómo manda los correos el proyecto =="
           # Si no hay SMTP propio, Supabase usa su remitente de cortesía, que es solo
-          # para pruebas: le escribe únicamente a los miembros del equipo del proyecto
-          # en Supabase (a cualquier otro, "Email address not authorized") y manda dos
-          # correos por hora en total. O sea que a los jugadores no les llega.
+          # para pruebas: tiene un tope bajo de correos por hora y varios proveedores
+          # lo mandan a spam o lo rechazan. Según su documentación, además, solo les
+          # escribe a los miembros del equipo del proyecto; en este proyecto igual
+          # salieron correos a otras cuentas (se ve en la cuenta de abajo).
           # https://supabase.com/docs/guides/auth/auth-smtp
           api "https://api.supabase.com/v1/projects/$ref/config/auth" \
             | jq '{
-                smtp_propio: (if (.smtp_host // "") == "" then "NO — usa el remitente de cortesía de Supabase, que solo le escribe al equipo del proyecto" else .smtp_host end),
+                smtp_propio: (if (.smtp_host // "") == "" then "NO — usa el remitente de cortesía de Supabase" else .smtp_host end),
                 smtp_remitente: ((.smtp_admin_email // "(ninguno)") | sub("^(?<a>[^@]{0,2})[^@]*@"; "\(.a)***@")),
                 tope_correos_por_hora: .rate_limit_email_sent,
                 recuperacion_habilitada: (.external_email_enabled // true),
