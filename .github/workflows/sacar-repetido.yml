@@ -1,31 +1,34 @@
-# Saca una cuenta REPETIDA que no tiene ninguna actividad.
+# Saca una cuenta que no tiene ninguna actividad.
 #
-# Se usa cuando alguien se registró dos veces (normalmente porque no pudo entrar
-# y volvió a crear cuenta con otro correo). Borra la cuenta NUEVA y deja la
-# vieja, que es la que tiene el historial.
+# Se usa en dos casos:
+#   - Alguien se registró dos veces (normalmente porque no pudo entrar y volvió
+#     a crear cuenta con otro correo). Se borra la cuenta NUEVA y queda la
+#     vieja, que es la que tiene el historial.
+#   - Alguien recién registrado olvidó su contraseña y todavía no jugó nada. Se
+#     borra su cuenta y se registra de cero, con el mismo correo.
 #
 # Es destructivo, así que:
 #   - Hay que escribir el email completo Y la palabra BORRAR para confirmar.
 #     Sin BORRAR solo revisa: muestra la actividad de la cuenta y no toca nada.
 #   - Antes de tocar nada comprueba que esa cuenta NO tenga fechas jugadas, ni
-#     fechas previas, ni plata, ni inscripciones abiertas. Si tiene algo, se
-#     detiene: borrarla dejaría resultados apuntando a un jugador inexistente.
+#     fechas previas, ni plata, ni inscripciones abiertas, ni eventos creados,
+#     ni una comunidad a su cargo. Si tiene algo, se detiene: borrarla dejaría
+#     resultados apuntando a un jugador inexistente, o una comunidad sin nadie
+#     que la administre.
 #
-# Limpia los cuatro sitios donde vive una persona, que si no quedan a medias:
-#   1. La cuenta en sí (auth.users), para que no pueda volver a entrar.
-#   2. Su ficha de jugador (gb_players_v2).
-#   3. Su sitio en las comunidades (gb_comm_v2), que es lo que hace que salga
+# Limpia los tres sitios donde vive una persona, que si no quedan a medias:
+#   1. Su sitio en las comunidades (gb_comm_v2), que es lo que hace que salga
 #      repetido al armar grupos.
-#   4. La "época": sube un número que hace que los celulares con la app abierta
-#      se recarguen en vez de volver a subir lo que tenían guardado. Sin esto,
-#      el primer celular que guarde algo resucita al jugador borrado.
+#   2. Su ficha de jugador (gb_players_v2). Se marca como borrada, no se quita:
+#      así el borrado llega solo a los demás celulares y ninguno la resucita.
+#   3. La cuenta en sí (auth.users), para que no pueda volver a entrar.
 name: Sacar una cuenta repetida
 
 on:
   workflow_dispatch:
     inputs:
       email:
-        description: "Email EXACTO de la cuenta que sobra (la nueva)"
+        description: "Email EXACTO de la cuenta que se va a sacar (si está repetida, la nueva)"
         required: true
       confirmar:
         description: "Vacío = solo revisar (no borra nada). Escribe BORRAR para sacarla de verdad"
@@ -89,7 +92,19 @@ jobs:
                               where (c3.key = 'gb_events_v1' or c3.key like 'gb_events_v1:%')
                                 and jsonb_typeof(c3.value) = 'array'
                                 and e->>'status' <> 'cerrado'
-                                and coalesce(e->'registered','[]'::jsonb) ? u.id::text) as eventos_abiertos
+                                and coalesce(e->'registered','[]'::jsonb) ? u.id::text) as eventos_abiertos,
+                            (select count(*) from public.collections c4, jsonb_array_elements(c4.value) e
+                              where (c4.key = 'gb_events_v1' or c4.key like 'gb_events_v1:%')
+                                and jsonb_typeof(c4.value) = 'array'
+                                and not coalesce((e->>'_deleted')::boolean, false)
+                                and e->>'createdBy' = u.id::text) as eventos_creados,
+                            (select count(*) from public.collections c5, jsonb_array_elements(c5.value) c
+                              where c5.key = 'gb_comm_v2'
+                                and (c->>'admin' = u.id::text or c->'admins' ? u.id::text)) as comunidades_a_cargo,
+                            (select count(*) from public.collections c6, jsonb_array_elements(c6.value) c
+                              where c6.key = 'gb_comm_v2' and c->'members' ? u.id::text) as comunidades,
+                            (select count(*) from public.collections c7, jsonb_array_elements(c7.value) c
+                              where c7.key = 'gb_comm_v2' and c->'applicants' ? u.id::text) as postulaciones
                      from auth.users u where lower(u.email) = lower(\$mail\$${EMAIL}\$mail\$);")
           echo "$quien" | jq .
           # Primero: ¿la base contestó, o devolvió un error? Un error de la
@@ -103,12 +118,13 @@ jobs:
           fi
 
           id=$(echo "$quien" | jq -r '.[0].id')
-          total=$(echo "$quien" | jq '[.[0].fechas_en_la_app, .[0].fechas_previas, .[0].eventos_abiertos] | add')
+          total=$(echo "$quien" | jq '.[0] | .fechas_en_la_app + .fechas_previas + .eventos_abiertos + .eventos_creados + .comunidades_a_cargo')
           if [ "$total" != "0" ]; then
             echo ""
-            echo "⛔ ME DETENGO: esta cuenta tiene actividad (fechas jugadas, fechas previas"
-            echo "   o inscripciones abiertas). Borrarla dejaría esos datos rotos."
-            echo "   Si de verdad sobra, primero hay que mover su historial a la otra cuenta."
+            echo "⛔ ME DETENGO: esta cuenta tiene actividad (fechas jugadas, fechas previas,"
+            echo "   inscripciones abiertas, eventos creados o una comunidad a su cargo)."
+            echo "   Borrarla dejaría esos datos rotos. Si de verdad sobra, primero hay que"
+            echo "   mover su historial a la otra cuenta, o pasarle la comunidad a alguien."
             exit 1
           fi
           echo ""
@@ -127,6 +143,8 @@ jobs:
 
           echo "== 1. Sacándolo de las comunidades =="
           # El _rev sube fuerte para que esta versión gane a la de cualquier celular.
+          # Y cambia updated_at, que es como un celular sabe que la fila ya no está
+          # como la leyó: sin eso, uno que guardara en ese instante pisaría esto.
           r=$(q "update public.collections set value = (
                    select jsonb_agg(c || jsonb_build_object(
                      'members', coalesce((select jsonb_agg(m) from jsonb_array_elements_text(coalesce(c->'members','[]'::jsonb)) m
@@ -134,7 +152,7 @@ jobs:
                      'applicants', coalesce((select jsonb_agg(a) from jsonb_array_elements_text(coalesce(c->'applicants','[]'::jsonb)) a
                                               where a <> \$uid\$${id}\$uid\$), '[]'::jsonb),
                      '_rev', (coalesce((c->>'_rev')::int, 0) + 100)))
-                   from jsonb_array_elements(value) c)
+                   from jsonb_array_elements(value) c), updated_at = now()
                  where key='gb_comm_v2';")
           revisar "$r"; echo "   hecho"
 
@@ -148,7 +166,7 @@ jobs:
                        then p || jsonb_build_object('_deleted', true,
                                                     '_rev', (coalesce((p->>'_rev')::int, 0) + 1))
                        else p end)
-                   from jsonb_array_elements(value) p)
+                   from jsonb_array_elements(value) p), updated_at = now()
                  where key='gb_players_v2';")
           revisar "$r"; echo "   hecho"
 
@@ -162,6 +180,12 @@ jobs:
           echo ""
           echo "== Cómo quedó =="
           q "select count(*) as cuentas_con_ese_email from auth.users where lower(email) = lower(\$mail\$${EMAIL}\$mail\$);" | jq .
+          q "select (select count(*) from public.collections k, jsonb_array_elements(k.value) c
+                      where k.key = 'gb_comm_v2'
+                        and (c->'members' ? \$uid\$${id}\$uid\$ or c->'applicants' ? \$uid\$${id}\$uid\$)) as comunidades_donde_sigue,
+                    (select count(*) from public.collections k, jsonb_array_elements(k.value) p
+                      where k.key = 'gb_players_v2' and p->>'id' = \$uid\$${id}\$uid\$
+                        and not coalesce((p->>'_deleted')::boolean, false)) as fichas_sin_marcar;" | jq .
           q "select c->>'name' as comunidad, jsonb_array_length(c->'members') as miembros
              from public.collections c0, jsonb_array_elements(c0.value) c where c0.key='gb_comm_v2';" | jq .
           q "select count(*) filter (where not coalesce((p->>'_deleted')::boolean, false)) as jugadores_activos,

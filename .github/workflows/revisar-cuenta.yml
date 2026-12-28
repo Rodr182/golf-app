@@ -5,8 +5,10 @@
 # nadie —ni el administrador— puede leerla.
 #
 # Lo que sí dice: si la cuenta existe, si confirmó su correo, cuándo entró por
-# última vez y cuándo se le mandó el último correo de recuperación. Con eso se
-# distingue "nunca pidió el correo" de "se le mandó y no le llegó".
+# última vez, si le queda alguna sesión abierta (desde ahí puede cambiar su
+# contraseña en el perfil, sin correo) y cuándo salió su último correo de
+# recuperación. Esa hora solo se anota si el correo SALIÓ: si la persona lo pidió
+# y está vacía, el servicio de correo no lo mandó (ver más abajo quién lo manda).
 name: Revisar una cuenta
 
 on:
@@ -67,7 +69,8 @@ jobs:
                            recovery_sent_at,
                            confirmation_sent_at,
                            banned_until,
-                           deleted_at
+                           deleted_at,
+                           (select count(*) from auth.sessions s where s.user_id = users.id) as sesiones_abiertas
                     from auth.users
                     where lower(email) = lower(\$mail\$${EMAIL}\$mail\$);")
           echo "$resp"
@@ -85,18 +88,22 @@ jobs:
 
           echo ""
           echo "== Cómo manda los correos el proyecto =="
-          # Si no hay SMTP propio, Supabase usa su remitente de cortesía: tiene un
-          # tope bajo de correos por hora y varios proveedores (Hotmail y Outlook
-          # sobre todo) lo mandan a spam o lo rechazan.
+          # Si no hay SMTP propio, Supabase usa su remitente de cortesía, que es solo
+          # para pruebas: le escribe únicamente a los miembros del equipo del proyecto
+          # en Supabase (a cualquier otro, "Email address not authorized") y manda dos
+          # correos por hora en total. O sea que a los jugadores no les llega.
+          # https://supabase.com/docs/guides/auth/auth-smtp
           api "https://api.supabase.com/v1/projects/$ref/config/auth" \
             | jq '{
-                smtp_propio: (if (.smtp_host // "") == "" then "NO — usa el remitente de cortesía de Supabase" else .smtp_host end),
-                smtp_remitente: (.smtp_admin_email // "(ninguno)"),
+                smtp_propio: (if (.smtp_host // "") == "" then "NO — usa el remitente de cortesía de Supabase, que solo le escribe al equipo del proyecto" else .smtp_host end),
+                smtp_remitente: ((.smtp_admin_email // "(ninguno)") | sub("^(?<a>[^@]{0,2})[^@]*@"; "\(.a)***@")),
                 tope_correos_por_hora: .rate_limit_email_sent,
                 recuperacion_habilitada: (.external_email_enabled // true),
-                pide_confirmar_email: .mailer_autoconfirm,
+                pide_confirmar_email: (.mailer_autoconfirm | not),
                 minutos_de_validez_del_enlace: ((.mailer_otp_exp // 0) / 60)
               }'
+          echo "De todas las cuentas, a cuántas les salió alguna vez un correo de recuperación:"
+          q "select count(*) as cuentas, count(recovery_sent_at) as con_correo_enviado, max(recovery_sent_at) as ultimo_envio from auth.users;"
 
           echo ""
           echo "== A dónde puede volver el enlace del correo =="
