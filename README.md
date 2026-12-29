@@ -287,6 +287,9 @@ el **historial del perfil**. El mensaje va en texto plano —nombre de la ronda,
 fecha, cancha, comunidad, la tabla del día jugador por jugador con su resultado
 y el pozo—, con 🎟️ marcando a los invitados.
 
+Antes de jugar también se pueden mandar **los grupos**: ver
+[Compartir los grupos](#compartir-los-grupos).
+
 ## La planilla manda
 
 Los cálculos de la app replican las fórmulas de `Programa_KFB_2026.xlsx` (hojas
@@ -487,6 +490,42 @@ en Grupos vs. Grupos, **grupos** (regla 24 de la planilla: «más del 50% del no
 de grupos»); en los individuales, **jugadores** (regla 36). Con dos grupos de
 distinto tamaño —5 contra 3— ganar uno es 1 de 2 = 50%, así que **no** anula y
 los caminos se reparten.
+
+### Compartir los grupos
+
+Al tocar **Confirmar grupos →** la pantalla queda en **📲 Compartir los
+grupos**, encima de la lista. Abre WhatsApp con el mensaje ya escrito:
+
+```
+⛳ *Los Birdies* — grupos confirmados:
+*Sábado Birdies*
+📅 Sábado 2 Ene · Golf Los Inkas
+
+*Grupo 1* · salida hoyo 1
+• Beto Salas
+• Carlos Vera
+• Primo de Ana 🎟️
+✍️ Anota Beto Salas
+
+*Grupo 2* · salida hoyo 10
+…
+
+🎟️ = invitado
+Síguelo en vivo en la app: (enlace)
+```
+
+(En WhatsApp, lo que va entre asteriscos sale en negrita.) Si el evento tiene
+reglas propias o se juega una vuelta dos veces, también lo dice. No lleva
+hándicaps: el de hoy se confirma recién al anotar.
+
+- Lo ve **cualquiera que entre a la fecha**, no solo quien la organiza, y desde
+  las dos puertas: Comunidad → Eventos e Iniciar Ronda.
+- Se arma con los grupos **de ese momento**. Si alguien no llegó, cambia de
+  grupo, de salida o de anotador, se comparte otra vez y sale corregido; la app
+  no manda nada sola.
+- Sigue ahí mientras se juega (más discreto cuando ya hay golpes anotados) y se
+  va al consolidar, que es cuando se comparten los resultados.
+- En una ronda rápida o libre aparece cuando hay más de un grupo.
 
 ## Nombres cuando se repiten
 

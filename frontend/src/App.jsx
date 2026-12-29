@@ -635,6 +635,30 @@ function ShareRoundBtn({ round, communityName, courseName, currency, style }) {
     </Btn>
   );
 }
+/* ---- COMPARTIR LOS GRUPOS POR WHATSAPP ----
+   Con los grupos ya confirmados, para avisar antes de jugar: quién juega con quién, por qué
+   hoyo sale cada grupo y quién anota. Se arma con los grupos de ese momento: si alguien
+   cambia, se manda otra vez y sale corregido. No lleva hándicaps a propósito: el de hoy se
+   confirma recién al anotar. */
+const DIAS_SEMANA = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+function gruposShareText(event, { community, course, players, anotador, enlace }) {
+  const grupos = conGente(event), invitados = new Set((event.guests || []).map((g) => g.id));
+  const [a, m, d] = String(event.date || "").split("-").map(Number);
+  const dia = DIAS_SEMANA[new Date(a, m - 1, d).getDay()];
+  const L = [`⛳ *${community.name}* — ${grupos.length === 1 ? "grupo confirmado" : "grupos confirmados"}:`];
+  if (community.id !== "libre") L.push(`*${event.name}*`);   // una ronda libre ya lleva su nombre arriba
+  L.push(`📅 ${dia ? dia + " " : ""}${fechaCorta(event.date)}${course ? " · " + course.name : ""}${esPorVuelta(event.recorrido) ? ` (${RECORRIDOS[event.recorrido].corto.toLowerCase()})` : ""}`);
+  if (event.reglasPropias) L.push(`⚙️ Reglas solo de este evento: ${textoReglas(event.reglasPropias, event.courseId, community.currency)}`);
+  grupos.forEach((g) => {
+    L.push("", `*Grupo ${g.id}* · salida hoyo ${nroHoyo(course, (salidaFija(event.recorrido) ?? g.start) - 1)}`);
+    g.playerIds.forEach((id) => L.push(`• ${resolveName(id, players)}${invitados.has(id) ? " 🎟️" : ""}`));
+    if (anotador(g)) L.push(`✍️ Anota ${anotador(g)}`);
+  });
+  L.push("");
+  if (grupos.some((g) => g.playerIds.some((id) => invitados.has(id)))) L.push("🎟️ = invitado");
+  L.push(`Síguelo en vivo en la app: ${enlace}`);
+  return L.join("\n");
+}
 
 /* ---------------- CATÁLOGO DE CANCHAS ----------------
    Base de datos oficial que mantiene el administrador de la app.
@@ -4767,6 +4791,11 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
   const [cambio, setCambio] = useState(null);         // panel «Cambiar jugador» abierto: { gid, sale, entra, vez }
   const [guestName, setGuestName] = useState("");     // invitado a agregar (no es de la comunidad)
   const [verIndices, setVerIndices] = useState(false);  // la tablita de índices de una fecha por vuelta
+  /* Al confirmar los grupos la pantalla cambia entera y «Compartir los grupos» quedaba más
+     abajo de lo que se ve en un celular: se lleva la vista hasta ahí. */
+  const [vecesConfirmados, setVecesConfirmados] = useState(0);
+  const cajaCompartir = useRef(null);
+  useEffect(() => { if (vecesConfirmados && cajaCompartir.current) cajaCompartir.current.scrollIntoView({ block: "center" }); }, [vecesConfirmados]);
 
   const eventGuests = event.guests || [];
   const guestIdSet = new Set(eventGuests.map((g) => g.id));
@@ -5368,11 +5397,11 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
               <Btn variant="ghost" onClick={addGroup}>+ Añadir grupo</Btn>
               <div style={{ display: "flex", gap: 10 }}>
                 <Btn variant="ghost" onClick={() => updateEvent({ status: "inscripcion" })}>← Inscripción</Btn>
-                <Btn disabled={!allGroupsReady} onClick={() => updateEvent({ status: "jugando" })}>Confirmar grupos →</Btn>
+                <Btn disabled={!allGroupsReady} onClick={() => { updateEvent({ status: "jugando" }); setVecesConfirmados((n) => n + 1); }}>Confirmar grupos →</Btn>
               </div>
             </div>
             {!allGroupsReady && <div style={{ color: C.red, fontSize: 13, marginTop: 8, textAlign: "right" }}>Cada grupo necesita 3–5 jugadores y un anotador.</div>}
-            <div style={{ fontSize: 12.5, color: "#7a8780", marginTop: 8, textAlign: "right" }}>Aquí solo se confirma quiénes juegan juntos y su salida — las parejas se sortean en el tee, al momento de salir.</div>
+            <div style={{ fontSize: 12.5, color: "#7a8780", marginTop: 8, textAlign: "right" }}>Aquí solo se confirma quiénes juegan juntos y su salida — las parejas se sortean en el tee, al momento de salir. Al confirmar podrás compartir los grupos por WhatsApp.</div>
           </>
         )}
       </div>
@@ -5577,6 +5606,7 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
       for (const gr of groups) { const s = gr.scores[pid]; if (s && s.length) return s.reduce((sum, v) => sum + (parseInt(v) || 0), 0); }
       return null;
     };
+    const cuantosJuegan = groups.reduce((n, x) => n + x.playerIds.length, 0);
     const allLoansChosen = threeGroups.every((x) => loanChoices[x.id]);
     const faltaSorteo = aSortear.filter((x) => !sorteoValido(x));
     const startConsolidate = () => {
@@ -5591,6 +5621,27 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
           <Card style={{ padding: 12, marginBottom: 12, background: C.cream }}>
             <div style={{ fontSize: 13, color: "#3a4a42" }}>ℹ️ Los scores se anotan desde <b>Iniciar Ronda</b> (cada anotador entra ahí desde su celular). Aquí puedes seguir el avance en vivo, gestionar las parejas y consolidar al final.</div>
           </Card>
+        )}
+        {/* Encabeza la lista de grupos: recién confirmados, lo que sigue es avisarles. Lo puede
+            mandar cualquiera que vea la fecha. Una ronda rápida o libre de un solo grupo no
+            tiene a quién avisarle. */}
+        {(groups.length > 1 || (groups.length === 1 && !event.quick)) && (
+          <div ref={cajaCompartir} data-compartir-grupos>
+            <Card style={{ padding: 14, marginBottom: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+                <div style={{ flex: "1 1 200px", fontSize: 13, color: "#5c6b63", lineHeight: 1.45 }}>
+                  <div style={{ fontWeight: 700, fontSize: 14.5, color: C.green }}>
+                    {groups.length === 1 ? "1 grupo confirmado" : `${groups.length} grupos confirmados`} · {cuantosJuegan} jugador{cuantosJuegan === 1 ? "" : "es"}
+                  </div>
+                  {!hayScores && <div style={{ marginTop: 3 }}>Avísales con quién juega cada uno, por qué hoyo sale y quién anota. Si algo cambia, compártelo otra vez.</div>}
+                </div>
+                <Btn variant={hayScores ? "ghost" : "gold"} onClick={() => openWhatsApp(gruposShareText(event, { community, course, players,
+                  anotador: (x) => (anotadorValido(x) ? resolveName(x.scorerId, players) : ""), enlace: window.location.origin + window.location.pathname }))}>
+                  📲 Compartir {groups.length === 1 ? "el grupo" : "los grupos"}
+                </Btn>
+              </div>
+            </Card>
+          </div>
         )}
         {ausentes.some((a) => !groups.some((x) => x.id === a.de)) && (
           <Card style={{ padding: "9px 14px", marginBottom: 12 }}>
