@@ -2167,6 +2167,24 @@ const limpiarHash = () => {
   try { window.history.replaceState(null, "", window.location.pathname + window.location.search.replace(/[?&]type=recovery[^&]*/, "")); } catch {}
 };
 
+/* El enlace del correo vuelve a la app con lo suyo en la dirección: la sesión para elegir
+   otra contraseña ("sirve") o el error, si ya se usó, venció o se pidió otro después. */
+const enlaceDelCorreo = () => {
+  try {
+    const h = CLOUD ? window.location.hash : "";
+    return /[#&]error(_code)?=/.test(h) ? "no sirve" : /[#&]access_token=/.test(h) ? "sirve" : "";
+  } catch { return ""; }
+};
+
+/* Cargar la página de nuevo sin perder nada: primero termina de subir lo que se esté
+   guardando (un cambio recién sale a los 600 ms). Sin sesión no hay qué esperar: lo que
+   quedó sin subir al salir de la cuenta ya no se puede guardar. */
+const cargarDeNuevo = () => setTimeout(async function probar() {
+  const guardando = syncStatus.pendientes.size || syncStatus.fallidas.size;
+  if (guardando && (await sb.auth.getSession()).data.session) setTimeout(probar, 400);
+  else window.location.reload();
+}, 700);
+
 /* Largo mínimo de las contraseñas NUEVAS (crear cuenta, recuperar, cambiar).
    Entrar no lo pide: quien ya tiene una más corta sigue entrando igual. */
 const MIN_PASS = 8;
@@ -2176,23 +2194,44 @@ function NuevaPassword({ onListo }) {
   const [pass, setPass] = useState("");
   const [pass2, setPass2] = useState("");
   const [err, setErr] = useState("");
-  const [ok, setOk] = useState(false);
+  const [ok, setOk] = useState(null);   // lo que se le dice al terminar: [título, texto]
   const [guardando, setGuardando] = useState(false);
+  /* El enlace también se puede abrir en el navegador, con la app instalada abierta detrás:
+     las dos ventanas piden la contraseña. Elegida en una, la otra se entera y entra sola. */
+  const AVISO = "gb_contrasena_lista";
+  const listo = (...dice) => { setOk(dice); try { localStorage.setItem(AVISO, Date.now()); } catch {} };
+  useEffect(() => {
+    const enLaOtra = (e) => { if (e.key === AVISO) cargarDeNuevo(); };
+    window.addEventListener("storage", enLaOtra);
+    return () => window.removeEventListener("storage", enLaOtra);
+  }, []);
 
   const guardar = async () => {
     setErr("");
     if (pass.length < MIN_PASS) { setErr(`La contraseña debe tener al menos ${MIN_PASS} caracteres.`); return; }
     if (pass !== pass2) { setErr("Las contraseñas no coinciden."); return; }
     setGuardando(true);
-    const { error } = await sb.auth.updateUser({ password: pass });
+    let { error } = await sb.auth.updateUser({ password: pass });
+    // Si se cortó la señal justo al abrir el enlace, la sesión sigue en la dirección: se abre ahora.
+    if (error && /session missing/i.test(error.message) && enlaceDelCorreo() === "sirve") {
+      const trae = new URLSearchParams(window.location.hash.slice(1));
+      const abierta = await sb.auth.setSession({ access_token: trae.get("access_token"), refresh_token: trae.get("refresh_token") });
+      error = abierta.error || (await sb.auth.updateUser({ password: pass })).error;
+    }
     setGuardando(false);
-    if (error) {
-      setErr(/expired|invalid/i.test(error.message)
-        ? "El enlace ya venció. Pide uno nuevo desde «¿Olvidaste tu contraseña?»."
-        : "No se pudo cambiar: " + error.message);
+    // Escribió la que ya tenía: entonces la sabe, y sirve.
+    if (error && (error.code === "same_password" || /different from the old/i.test(error.message))) {
+      listo("Esa ya es tu contraseña", "Puedes seguir entrando con ella.");
       return;
     }
-    setOk(true);
+    if (error) {
+      setErr(/expired|invalid|missing/i.test(error.message)
+        ? "El enlace ya venció. Pide uno nuevo desde «¿Olvidaste tu contraseña?»."
+        : /fetch|network/i.test(error.message) ? "No se pudo guardar. Revisa tu conexión y vuelve a intentar."
+          : "No se pudo cambiar: " + error.message);
+      return;
+    }
+    listo("Contraseña actualizada", "Ya puedes usar la app con tu contraseña nueva.");
   };
 
   return (
@@ -2208,8 +2247,8 @@ function NuevaPassword({ onListo }) {
           {ok ? (
             <div style={{ textAlign: "center" }}>
               <div style={{ fontSize: 34 }}>✓</div>
-              <div style={{ fontFamily: "'Fraunces'", fontWeight: 600, fontSize: 20, color: C.green, margin: "6px 0 8px" }}>Contraseña actualizada</div>
-              <div style={{ fontSize: 13.5, color: "#6b7a72", marginBottom: 18 }}>Ya puedes usar la app con tu contraseña nueva.</div>
+              <div style={{ fontFamily: "'Fraunces'", fontWeight: 600, fontSize: 20, color: C.green, margin: "6px 0 8px" }}>{ok[0]}</div>
+              <div style={{ fontSize: 13.5, color: "#6b7a72", marginBottom: 18 }}>{ok[1]}</div>
               <Btn onClick={onListo} style={{ width: "100%" }}>Continuar</Btn>
             </div>
           ) : (
@@ -2232,9 +2271,11 @@ function NuevaPassword({ onListo }) {
    cuenta. Lo maneja la app (es su vista "ayuda"), para que al volver y entrar
    se llegue al inicio y no otra vez a los videos. */
 function Auth({ onAuth, players, setPlayers, verVideos = false, setVerVideos = () => {} }) {
-  const [mode, setMode] = useState("login");   // login | signup | recuperar
+  // Con un enlace que ya no sirve se llega directo a pedir otro, y dice por qué.
+  const [mode, setMode] = useState(() => (enlaceDelCorreo() === "no sirve" ? "recuperar" : "login"));   // login | signup | recuperar
   const [f, setF] = useState({ name: "", last: "", last2: "", email: "", birth: "", pass: "", pass2: "", hcp: "" });
-  const [err, setErr] = useState("");
+  const [err, setErr] = useState(() => (enlaceDelCorreo() === "no sirve" ? "Ese enlace ya no sirve: se usó antes, venció o pediste otro después. Abre el último correo que te llegó, o pide uno nuevo aquí." : ""));
+  useEffect(() => { if (enlaceDelCorreo() === "no sirve") limpiarHash(); }, []);
   const [aviso, setAviso] = useState("");      // mensaje verde (recuperación enviada)
   const [enviando, setEnviando] = useState(false);
   const upd = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -2251,11 +2292,19 @@ function Auth({ onAuth, players, setPlayers, verVideos = false, setVerVideos = (
       const volverA = window.location.origin + window.location.pathname;
       const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: volverA });
       // No se distingue si el email existe o no: decirlo permitiría averiguar
-      // quién tiene cuenta. El mensaje es el mismo en ambos casos.
-      if (error && /rate|limit|seconds/i.test(error.message)) {
-        setErr("Ya se envió un correo hace poco. Espera unos minutos y vuelve a intentar.");
-      } else {
+      // quién tiene cuenta. El mensaje es el mismo en ambos casos. Pero si el
+      // correo no salió, se dice: antes figuraba como enviado y se quedaban esperándolo.
+      const por = error ? `${error.message}` : "";
+      if (!error) {
         setAviso(`Si ${email} tiene una cuenta, le llegó un correo con el enlace para cambiar la contraseña. Revisa también la carpeta de spam.`);
+      } else if (/seconds/i.test(por)) {
+        setErr("Ya se envió un correo hace poco. Espera un minuto y vuelve a intentar.");
+      } else if (error.status === 429 || /rate limit/i.test(por)) {
+        setErr("En la última hora ya salieron todos los correos que se pueden mandar. Vuelve a intentar en una hora.");
+      } else if (/validate|invalid/i.test(por)) {
+        setErr("Ese email no parece bien escrito. Revísalo.");
+      } else {
+        setErr("No se pudo enviar el correo. Revisa tu conexión y vuelve a intentar en un rato.");
       }
     } catch { setErr("No se pudo enviar el correo. Revisa tu conexión."); }
     setEnviando(false);
@@ -7497,15 +7546,16 @@ export default function App() {
 
   // Avisos de arriba: guardado pendiente/fallido y versión nueva publicada.
   // Si hay una versión nueva y NO estás anotando, la app se actualiza sola;
-  // anotando nunca: una recarga a mitad de una tarjeta sería peor.
+  // anotando nunca: una recarga a mitad de una tarjeta sería peor. Tampoco eligiendo
+  // la contraseña nueva: esa pantalla sale una sola vez, al llegar del correo.
   const sync = useSyncStatus();
   const versionNueva = useVersionNueva();
   useEffect(() => {
     if (!versionNueva) return;
-    if (view === "round" || syncStatus.pendientes.size || syncStatus.fallidas.size) return;
+    if (view === "round" || recuperando || syncStatus.pendientes.size || syncStatus.fallidas.size) return;
     const t = setTimeout(() => window.location.reload(), 4000);
     return () => clearTimeout(t);
-  }, [versionNueva, view]);
+  }, [versionNueva, view, recuperando]);
 
   // Guardar una ronda: si ya existía (una fecha corregida) se reemplaza en su
   // sitio; si no, entra al principio del historial.
@@ -7542,8 +7592,16 @@ export default function App() {
     if (!CLOUD) return;
     if (/type=recovery/.test(window.location.hash) || /type=recovery/.test(window.location.search)) setRecuperando(true);
     const { data } = sb.auth.onAuthStateChange((evento) => { if (evento === "PASSWORD_RECOVERY") setRecuperando(true); });
-    return () => data?.subscription?.unsubscribe();
+    /* La sesión del enlace se lee al cargar la página. Con la app ya abierta (en Android el
+       enlace va a parar a la instalada) solo cambia la dirección, y no pasaba nada: hay que
+       cargarla de nuevo. */
+    const alLlegar = () => { if (enlaceDelCorreo()) cargarDeNuevo(); };
+    window.addEventListener("hashchange", alLlegar);
+    return () => { data?.subscription?.unsubscribe(); window.removeEventListener("hashchange", alLlegar); };
   }, []);
+  // Un enlace que ya no sirve, con la sesión abierta: no hay nada que recuperar, pero se dice.
+  const [enlaceViejo, setEnlaceViejo] = useState(false);
+  useEffect(() => { if (me && enlaceDelCorreo() === "no sirve") { limpiarHash(); setEnlaceViejo(true); } }, [me]);
 
   const login = async (u) => {
     if (CLOUD && u.cloudUser) {
@@ -7566,7 +7624,8 @@ export default function App() {
 
   // Llegó desde el enlace del correo de recuperación: antes que nada, elegir
   // la contraseña nueva (aunque la sesión ya esté abierta por el enlace).
-  if (recuperando) return <NuevaPassword onListo={() => { setRecuperando(false); limpiarHash(); }} />;
+  // Al terminar entra; si esta ventana todavía no tenía la sesión, la toma al cargar.
+  if (recuperando) return <NuevaPassword onListo={() => { limpiarHash(); if (me) setRecuperando(false); else window.location.reload(); }} />;
   if (!ready) return <div style={{ minHeight: 400, display: "grid", placeItems: "center", color: C.green }}>Cargando…</div>;
   // En columna, para que el fondo verde de la pantalla de entrar llegue hasta abajo.
   if (!me) return <div style={{ fontFamily: "'Spline Sans',sans-serif", display: "flex", flexDirection: "column" }}><Auth onAuth={login} players={players} setPlayers={setPlayers}
@@ -7621,7 +7680,8 @@ export default function App() {
   const AvisosBarra = () => {
     if (!CLOUD && !versionNueva) return null;
     const hayFallo = sync.fallidas > 0;
-    if (!hayFallo && !versionNueva) return null;
+    if (!hayFallo && !versionNueva && !enlaceViejo) return null;
+    const boton = { border: "1px solid rgba(0,0,0,.35)", background: "transparent", color: "#2c2003", borderRadius: 8, padding: "4px 12px", fontWeight: 700, cursor: "pointer", fontFamily: "inherit" };
     const [fondo, texto] = hayFallo ? ["#b4452f", "#fff"] : [C.gold, "#2c2003"];
     return (
       <div style={{ background: fondo, color: texto, padding: "9px 14px", fontSize: 13.5, fontWeight: 600,
@@ -7632,10 +7692,16 @@ export default function App() {
             <span>⚠️ No se pudo guardar en la nube ({sync.fallidas} {sync.fallidas === 1 ? "cambio" : "cambios"}). Lo anotado sigue en este celular.</span>
             <button onClick={reintentarGuardado} style={{ border: "1px solid rgba(255,255,255,.6)", background: "transparent", color: texto, borderRadius: 8, padding: "4px 12px", fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>Reintentar</button>
           </>
+        ) : enlaceViejo ? (
+          <>
+            <span>🔗 Ese enlace ya no sirve, pero ya estás dentro de tu cuenta. Tu contraseña la cambias en «Yo» → 🔑 Mi contraseña.</span>
+            <button onClick={() => { setEnlaceViejo(false); setOpenCommunity(null); setView("player"); }} style={boton}>Ir a «Yo»</button>
+            <button onClick={() => setEnlaceViejo(false)} style={boton}>Cerrar</button>
+          </>
         ) : (
           <>
             <span>✨ Hay una versión nueva de la app.</span>
-            <button onClick={() => window.location.reload()} style={{ border: "1px solid rgba(0,0,0,.35)", background: "transparent", color: texto, borderRadius: 8, padding: "4px 12px", fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>Actualizar ahora</button>
+            <button onClick={() => window.location.reload()} style={boton}>Actualizar ahora</button>
           </>
         )}
       </div>

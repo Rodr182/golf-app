@@ -78,7 +78,14 @@ cada teléfono lo recorta a su manera: círculo, gota o cuadrado).
 
 En la pantalla de inicio de sesión: **¿Olvidaste tu contraseña?** → escribes
 tu email → llega un correo con un enlace → al abrirlo, la app pide la
-contraseña nueva. El enlace vence a la hora.
+contraseña nueva. El enlace vence a la hora, sirve una sola vez, y si se pide
+otro vale solo el último.
+
+Da lo mismo que la app esté cerrada o ya abierta (en Android, el enlace va a
+parar a la instalada). En el iPhone se abre en Safari, que guarda su sesión
+aparte: después se entra a la app instalada con la contraseña nueva. Si el
+enlace ya no sirve, la app dice por qué y ahí mismo se pide otro; y si el correo
+no se pudo mandar, también lo dice, en vez de dejar a la persona esperándolo.
 
 El correo lo envía el servicio integrado de Supabase, que **limita los envíos
 por hora** y a veces cae en spam. Una única vez hay que ejecutar la acción
