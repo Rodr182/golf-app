@@ -279,6 +279,33 @@ que puedan tocar los miembros), hay que cambiar la regla y sus pruebas en el
 mismo cambio: si no, la base lo descarta en silencio. Después, correr
 **comprobar**.
 
+## Cómo se ganó, hoyo a hoyo
+
+En los resultados de una fecha, **Cómo se ganó** trae una tabla por concurso con
+los puntos del Front, el Back, el Match y el Bye. Con **Ver hoyo a hoyo** se abre
+la tarjeta de ese concurso:
+
+- cada casilla muestra el **score** (los golpes, sin descontar nada);
+- va **pintada de verde** la de quien anota: el mejor neto del hoyo, y si empatan,
+  todos los que empataron;
+- un **punto dorado** es un stroke que ese jugador recibe en ese hoyo (dos, si
+  recibe dos). Con la **Regla 8**, en los par 3 marcados el punto sale solo si el
+  stroke le sirvió;
+- en **Parejas** y **Grupos vs. Grupos** se ve el score que contó: el del mejor
+  neto de la pareja o del grupo. Quien salió por sorteo no cuenta, y el prestado sí.
+
+Los strokes son los de **ese concurso**: en los del grupo se cuentan desde el
+hándicap más bajo del grupo, y en los del evento, desde el más bajo del evento.
+Por eso un mismo jugador puede tener punto en uno y no en el otro. En el celular
+el Front va arriba y el Back abajo, y entra todo sin correrlo de lado.
+
+Los scores no se guardan otra vez con la fecha: se sacan de la tarjeta de ese día
+con el mismo motor que la calculó, así que sirve también para las fechas ya
+jugadas. **El verde sale siempre de los puntos que se guardaron y se pagaron.** Si
+una fecha vieja ya no se puede rehacer igual (a la cancha le corrigieron los
+índices, por ejemplo), los individuales muestran los golpes sin los puntos dorados,
+y las parejas y los grupos quedan solo con quién anotó.
+
 ## Compartir resultados por WhatsApp
 
 Toda ronda ya cerrada trae **📲 Compartir por WhatsApp**: al consolidar (en la

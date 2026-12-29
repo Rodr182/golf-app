@@ -253,8 +253,11 @@ const gvgConTres = (tamanos) => {
   return tamanos.length > 1 && de3 > de4;
 };
 
-/* Calcula un evento completo (varios equipos). Devuelve breakdown por jugador. */
-function computeEvent(event, course, rules) {
+/* Calcula un evento completo (varios equipos). Devuelve breakdown por jugador.
+   Con `conScores`, cada concurso trae además el score y el neto que contaron en cada
+   hoyo (en parejas y grupos, los del jugador con el mejor neto). Es solo para mostrar:
+   al consolidar no se pide, y no se guarda con la fecha. */
+function computeEvent(event, course, rules, { conScores = false } = {}) {
   const { teams } = event;
   const si = course.strokes;
   const bet = rules.bet;
@@ -278,14 +281,19 @@ function computeEvent(event, course, rules) {
   const allIds = [];
   teams.forEach((t) => t.players.forEach((p) => { money[p.id] = { team: 0, group: 0 }; detail[p.id] = { contests: [] }; allIds.push(p.id); }));
 
+  const golpes = {}; teams.forEach((t) => t.players.forEach((p) => (golpes[p.id] = p.gross)));
+  const queConto = (ids, nets) => si.map((_, h) => ids.map((id) => ({ gross: golpes[id][h], neto: nets[id][h] }))
+    .reduce((m, x) => (x.neto < m.neto || (x.neto === m.neto && x.gross < m.gross) ? x : m)));
+
   const breakdown = []; // "cómo se ganó": standings + puntos por hoyo de cada concurso
-  const mkBreakdown = (scope, name, start, res, contestants) => {
+  const mkBreakdown = (scope, name, start, res, contestants, nets) => {
     const byeSet = new Set((res.meta.byeHoles || []).map((h) => h - 1));
     const cs = contestants.map((c) => {
       const pts = res.points[c.key];
       return {
         key: c.key, label: c.label, members: c.members || [],
         ...(c.nota ? { nota: c.nota } : {}),   // Grupos vs. Grupos: con quién jugó el grupo
+        ...(conScores ? { scores: queConto(c.cuentan, nets) } : {}),
         points: pts,
         frontPts: res.segments.front[c.key],
         backPts: res.segments.back[c.key],
@@ -310,7 +318,7 @@ function computeEvent(event, course, rules) {
       money[p.id].team += ind.perContestant["" + p.id].total;
       detail[p.id].contests.push({ name: "Individual interno", scope: "equipo", ...ind.perContestant["" + p.id], meta: ind.meta });
     });
-    mkBreakdown("equipo", `Individual interno · Grupo ${t.id}`, t.start, ind, t.players.map((p) => ({ key: "" + p.id, label: p.name })));
+    mkBreakdown("equipo", `Individual interno · Grupo ${t.id}`, t.start, ind, t.players.map((p) => ({ key: "" + p.id, label: p.name, cuentan: [p.id] })), net);
 
     // Team Pairs. 4 jugadores: 1 match (2 parejas). 5 jugadores: 3 matches rotativos
     // (AB vs ZX, AC vs ZX, BC vs ZX) con pareja fija = los 2 primeros. Misma repartición de caminos.
@@ -338,7 +346,7 @@ function computeEvent(event, course, rules) {
         money[pid].team += pr.perContestant[pn.key].total;
         detail[pid].contests.push({ name: label, scope: "equipo", ...pr.perContestant[pn.key], meta: pr.meta, pairWith: pn.members.filter((x) => x !== pid).map((x) => playerName[x]) });
       }));
-      mkBreakdown("equipo", `${label} · Equipo ${t.id}`, t.start, pr, pNets.map((pn) => ({ key: pn.key, label: pn.members.map((x) => playerName[x]).join(" & "), members: pn.members })));
+      mkBreakdown("equipo", `${label} · Equipo ${t.id}`, t.start, pr, pNets.map((pn) => ({ key: pn.key, label: pn.members.map((x) => playerName[x]).join(" & "), members: pn.members, cuentan: pn.members })), net);
     });
   });
 
@@ -358,7 +366,7 @@ function computeEvent(event, course, rules) {
       money[id].group += gi.perContestant["" + id].total;
       detail[id].contests.push({ name: "Individual general", scope: "evento", ...gi.perContestant["" + id], meta: gi.meta });
     });
-    mkBreakdown("evento", "Individual general", eventStart, gi, allIds.map((id) => ({ key: "" + id, label: playerName[id] })));
+    mkBreakdown("evento", "Individual general", eventStart, gi, allIds.map((id) => ({ key: "" + id, label: playerName[id], cuentan: [id] })), gnet);
   }
 
   /* Grupos vs. Grupos: cada grupo juega con el mejor neto de cuatro scores.
@@ -412,7 +420,7 @@ function computeEvent(event, course, rules) {
       detail[p.id].contests.push({ name: "Grupos vs. Grupos", scope: "evento", ...tvt.perContestant["T" + t.id], meta: tvt.meta,
         ...(noConto ? { nota: tvtNets[i].nota.endsWith("(sorteo)") ? "su score no contó (sorteo)" : "su score no contó" } : {}) });
     }));
-    mkBreakdown("evento", "Grupos vs. Grupos", eventStart, tvt, tvtNets.map((tn) => ({ key: tn.key, label: "Grupo " + tn.key.slice(1), members: tn.members, nota: tn.nota })));
+    mkBreakdown("evento", "Grupos vs. Grupos", eventStart, tvt, tvtNets.map((tn) => ({ key: tn.key, label: "Grupo " + tn.key.slice(1), members: tn.members, nota: tn.nota, cuentan: tn._parts })), gnet);
   }
 
   // Medal: gana el menor score neto TOTAL (gross total − hcp ajustado al % del Medal). Configurable por comunidad.
@@ -476,6 +484,33 @@ const reglasParaCalcular = (c, courseId) => ({
   rulePct: c.rulePct, tokenValue: c.tokenValue, bet: c.bet, medal: c.medal, currency: c.currency,
   regla8: c.regla8, regla8Holes: ((c.regla8Map || {})[courseId]) || [], multiStroke: !!c.multiStroke,
 });
+/* ---- LOS SCORES DEL HOYO A HOYO ----
+   Una fecha consolidada guarda quién anotó en cada hoyo (`points`) y la tarjeta de cada
+   jugador, pero no qué score contó en cada concurso. Se rehace pasando esa tarjeta por
+   el mismo cálculo, con las reglas de ese día: sirve también para las fechas ya jugadas
+   y no hay que guardar nada nuevo.
+   Lo pagado manda: quién anotó sale siempre de los puntos GUARDADOS. Si al rehacer un
+   concurso no dan los mismos (una fecha de antes de un cambio de reglas, o una cancha a
+   la que después le corrigieron los índices), esos netos ya no son los de ese día y no
+   se usan: en un individual quedan los golpes, que son los de la tarjeta (`neto: null`),
+   y en uno de parejas o de grupos no se sabe cuál contó (null).
+   Devuelve, por cada concurso guardado, { participante: [18 × { gross, neto }] } o null. */
+function scoresPorConcurso(ronda, course, community) {
+  const res = (ronda && ronda.results) || {}, equipos = (ronda && ronda.teams) || [];
+  const tarjeta = {}; equipos.forEach((t) => (t.players || []).forEach((p) => (tarjeta["" + p.id] = p.gross || [])));
+  let rehechos = [];
+  try {
+    rehechos = computeEvent({ teams: JSON.parse(JSON.stringify(equipos)) }, course, { ...reglasParaCalcular(community, ronda.courseId), ...res.rules }, { conScores: true }).breakdown;
+  } catch { /* sin la cancha o con una tarjeta a medias no se puede rehacer: quedan los golpes */ }
+  return (res.breakdown || []).map((b) => {
+    const r = rehechos.find((x) => x.scope === b.scope && x.name === b.name);
+    const nuevo = (c) => (r ? r.contestants.find((x) => x.key === c.key) : null);
+    const iguales = b.contestants.every((c) => nuevo(c) && String(nuevo(c).points) === String(c.points));
+    if (iguales) return Object.fromEntries(b.contestants.map((c) => [c.key, nuevo(c).scores]));
+    if (!b.contestants.every((c) => tarjeta[c.key])) return null;
+    return Object.fromEntries(b.contestants.map((c) => [c.key, tarjeta[c.key].map((gross) => ({ gross, neto: null }))]));
+  });
+}
 /* De las reglas al formulario y del formulario a las reglas. Un campo en blanco
    (o con algo que no es un número) vale lo de la comunidad: borrar un 75 para
    escribir otra cosa y olvidarse no puede dejar a todos jugando al 0%. */
@@ -507,12 +542,13 @@ const soloNumero = (texto) => {
   const i = v.indexOf(".");
   return i < 0 ? v : v.slice(0, i + 1) + v.slice(i + 1).replace(/\./g, "");
 };
+// «4», «4 y 13», «4, 6 y 17»
+const enLista = (l) => (l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} y ${l[l.length - 1]}`);
 /* Las reglas en etiquetas cortas. Con `base` (las de la comunidad) marca cuáles
    cambian y cómo son allá (`antes`); lo que está apagado —sin Medal, sin Regla 8—
    solo se nombra si en la comunidad está prendido. */
 function fichasDeReglas(r, courseId, cur = "S/.", base = null) {
   const cifra = (v) => String(Math.round(v * 100) / 100);
-  const enLista = (l) => (l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} y ${l[l.length - 1]}`);
   const describir = (c) => {
     const x = formDeReglas(c);
     const hoyos = (x.regla8Map[courseId] || []).map(Number).sort((p, q) => p - q);
@@ -3047,7 +3083,7 @@ function Results({ results, community, course = null, ronda = null }) {
         ))}
       </div>
 
-      <PointsBreakdown breakdown={results.breakdown} course={course} />
+      <PointsBreakdown breakdown={results.breakdown} course={course} ronda={ronda} community={community} />
     </div>
   );
 }
@@ -3189,8 +3225,80 @@ function AuditoriaFecha({ round, event, community, course, rondasPrevias }) {
   );
 }
 
-function PointsBreakdown({ breakdown, course = null }) {
+const PuntoStroke = () => <span style={{ display: "inline-block", width: 5, height: 5, borderRadius: 5, background: C.gold }} />;
+/* Un concurso hoyo a hoyo: el score de cada uno y, pintado de verde, quién anotó. En el
+   celular el Front va arriba y el Back abajo, así entra entero sin correrlo de lado. */
+function HoyoAHoyo({ b, filas, scores, course, regla8, enCelular }) {
+  const vueltas = [["Front", "frontPts", 0], ["Back", "backPts", 9]];
+  const pars = (course && course.pars) || [];
+  const deVarios = b.contestants.some((c) => (c.members || []).length > 0);
+  const hayStrokes = !!scores && Object.values(scores).some((l) => l.some((x) => x.neto != null && x.gross > x.neto));
+  const gris = { color: "#7a8780", fontWeight: 700, fontSize: 11, textAlign: "center", padding: "4px 0" };
+  const nombre = { fontWeight: 600, fontSize: 12, lineHeight: 1.2, padding: "4px 6px 4px 0", alignSelf: "center", overflowWrap: "anywhere" };
+  const tabla = (lasVueltas) => (
+    <div key={lasVueltas[0][0]} style={{ display: "grid", gap: 1, marginBottom: 12,
+      gridTemplateColumns: `${enCelular ? "minmax(0,94px)" : "minmax(0,170px)"} ${lasVueltas.map(() => `repeat(9, minmax(0,1fr)) ${enCelular ? 30 : 44}px`).join(" ")}` }}>
+      <div style={{ ...gris, textAlign: "left" }}>Hoyo</div>
+      {lasVueltas.map(([vuelta, , desde]) => (
+        <React.Fragment key={vuelta}>
+          {Array.from({ length: 9 }, (_, i) => desde + i).map((h) => (
+            <div key={h} title={nombreHoyo(course, h)} style={{ ...gris, color: esSegundaPasada(course, h) ? C.gold : gris.color }}>{nroHoyo(course, h)}</div>
+          ))}
+          <div style={{ ...gris, color: C.green }}>{vuelta}</div>
+        </React.Fragment>
+      ))}
+      {pars.length === 18 && <>
+        <div style={{ ...gris, textAlign: "left", fontWeight: 500 }}>Par</div>
+        {lasVueltas.map(([vuelta, , desde]) => (
+          <React.Fragment key={vuelta}>
+            {pars.slice(desde, desde + 9).map((par, i) => <div key={i} style={{ ...gris, fontWeight: 500 }}>{par}</div>)}
+            <div />
+          </React.Fragment>
+        ))}
+      </>}
+      {filas.map((c) => (
+        <React.Fragment key={c.key}>
+          <div style={nombre}>{c.label}</div>
+          {lasVueltas.map(([vuelta, puntos, desde]) => (
+            <React.Fragment key={vuelta}>
+              {c.points.slice(desde, desde + 9).map((anota, i) => {
+                const h = desde + i, x = scores && scores[c.key] ? scores[c.key][h] : null;
+                const strokes = x && x.neto != null ? x.gross - x.neto : 0;
+                return (
+                  <div key={h} data-casilla={`${c.key}·${h + 1}`} data-anota={anota ? "si" : "no"} data-strokes={strokes}
+                    title={`Hoyo ${nombreHoyo(course, h)}${x ? ` · ${x.gross}${strokes ? ` con ${strokes} stroke${strokes > 1 ? "s" : ""}: neto ${x.neto}` : ""}` : ""}${anota ? " · anota" : ""}`}
+                    style={{ position: "relative", display: "flex", alignItems: "center", justifyContent: "center", alignSelf: "center", height: 29, paddingTop: 2, boxSizing: "border-box", borderRadius: 5, fontSize: 13,
+                      background: anota ? "#2d6a4f" : "rgba(15,61,46,.035)", color: anota ? "#fff" : "#5c6b63", fontWeight: anota ? 800 : 500 }}>
+                    {x ? (x.gross ?? "·") : anota ? "●" : "·"}
+                    {strokes > 0 && <span style={{ position: "absolute", top: 2, right: 2, display: "flex", gap: 1 }}>{Array.from({ length: strokes }, (_, k) => <PuntoStroke key={k} />)}</span>}
+                  </div>
+                );
+              })}
+              <div style={{ ...gris, color: C.green, fontWeight: 800, fontSize: 13, alignSelf: "center" }}>{c[puntos]}</div>
+            </React.Fragment>
+          ))}
+        </React.Fragment>
+      ))}
+    </div>
+  );
+  return (
+    <div data-hoyo-a-hoyo={b.name} style={{ marginTop: 10, borderTop: `1px solid ${C.line}`, paddingTop: 10 }}>
+      {enCelular ? vueltas.map((v) => tabla([v])) : tabla(vueltas)}
+      <div style={{ fontSize: 11.5, color: "#7a8780", lineHeight: 1.5 }}>
+        <b style={{ color: "#2d6a4f" }}>En verde, quien anota el hoyo</b>: el mejor neto; si empatan, anotan todos.
+        {deVarios && scores && ` Se ve el score que contó, el del mejor neto ${b.scope === "evento" ? "del grupo" : "de la pareja"}.`}
+        {hayStrokes && <> El punto dorado <PuntoStroke /> es un stroke que recibe en ese hoyo.</>}
+        {hayStrokes && regla8.length > 0 && ` Regla 8: en ${regla8.length === 1 ? "el hoyo" : "los hoyos"} ${enLista(regla8)} el stroke solo sirve para llegar al par.`}
+      </div>
+    </div>
+  );
+}
+
+function PointsBreakdown({ breakdown, course = null, ronda = null, community = null }) {
   const [open, setOpen] = useState({});
+  const enCelular = useMedia("(max-width: 680px)");
+  const lado = enCelular ? 5 : 8;   // con 8, en un celular angosto no entraba el Bye
+  const scores = useMemo(() => scoresPorConcurso(ronda, course, community), [ronda, course, community]);
   if (!breakdown || !breakdown.length) return null;
   const events = breakdown.filter((b) => b.scope === "evento");
   const teamC = breakdown.filter((b) => b.scope === "equipo");
@@ -3200,10 +3308,15 @@ function PointsBreakdown({ breakdown, course = null }) {
     if (seg === "back") return b.start === 10 ? "Back (1ra)" : "Back (2da)";
     return seg;
   };
+  // Los par 3 donde el stroke solo llega al par (Regla 8), si ese día se jugó con ella.
+  const rg = (ronda && ronda.results && ronda.results.rules) || {};
+  const regla8 = !rg.regla8 || !course ? [] : [...new Set([...casillasRegla8(rg.regla8Holes, course)].filter((h) => (course.pars || [])[h] === 3).map((h) => nroHoyo(course, h)))];
   const Section = ({ title, items }) => (
     <div style={{ marginBottom: 14 }}>
       <div style={{ fontSize: 13, fontWeight: 700, color: "#7a8780", textTransform: "uppercase", letterSpacing: .5, margin: "4px 0 8px" }}>{title}</div>
-      <div style={{ display: "grid", gap: 10 }}>
+      {/* minmax(0,1fr): la tarjeta mide lo que mide la pantalla, tenga lo que tenga adentro.
+          Sin eso se ensanchaba y lo de la derecha quedaba cortado, sin poder correrlo. */}
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr)", gap: 10 }}>
         {items.map((b, idx) => {
           const id = title + idx;
           const isOpen = open[id];
@@ -3211,30 +3324,30 @@ function PointsBreakdown({ breakdown, course = null }) {
           const winners = new Set(b.meta.winners?.match || []);
           return (
             <Card key={id} style={{ padding: 14 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                <div style={{ fontWeight: 700, fontSize: 15 }}>{b.name} <span style={{ color: "#9aa69e", fontSize: 12.5, fontWeight: 500 }}>· salida hoyo {nroHoyo(course, (b.start || 1) - 1)}</span></div>
-                <button onClick={() => setOpen({ ...open, [id]: !isOpen })} style={{ border: "none", background: "transparent", color: C.green, fontWeight: 700, cursor: "pointer", fontSize: 13 }}>{isOpen ? "Ocultar hoyos ▲" : "Ver hoyo a hoyo ▼"}</button>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 8 }}>
+                <div style={{ fontWeight: 700, fontSize: 15 }}>{b.name} <span style={{ display: enCelular ? "block" : "inline", color: "#9aa69e", fontSize: 12.5, fontWeight: 500 }}>{enCelular ? "" : "· "}salida hoyo {nroHoyo(course, (b.start || 1) - 1)}</span></div>
+                <button onClick={() => setOpen({ ...open, [id]: !isOpen })} style={{ border: "none", background: "transparent", color: C.green, fontWeight: 700, cursor: "pointer", fontSize: 13, whiteSpace: "nowrap" }}>{isOpen ? "Ocultar hoyos ▲" : "Ver hoyo a hoyo ▼"}</button>
               </div>
               <div style={{ overflowX: "auto" }}>
                 <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
-                  <thead><tr style={{ color: "#7a8780", textAlign: "right" }}>
-                    <th style={{ textAlign: "left", padding: "4px 8px" }}>Participante</th>
-                    <th style={{ padding: "4px 8px" }}>{segLabel(b, "front")}</th>
-                    <th style={{ padding: "4px 8px" }}>{segLabel(b, "back")}</th>
-                    <th style={{ padding: "4px 8px" }}>Match</th>
-                    <th style={{ padding: "4px 8px" }}>Bye</th>
+                  <thead><tr style={{ color: "#7a8780", textAlign: "right", fontSize: enCelular ? 12 : 13 }}>
+                    <th style={{ textAlign: "left", padding: `4px ${lado}px` }}>Participante</th>
+                    <th style={{ padding: `4px ${lado}px` }}>{segLabel(b, "front")}</th>
+                    <th style={{ padding: `4px ${lado}px` }}>{segLabel(b, "back")}</th>
+                    <th style={{ padding: `4px ${lado}px` }}>Match</th>
+                    <th style={{ padding: `4px ${lado}px` }}>Bye</th>
                   </tr></thead>
                   <tbody>
                     {sorted.map((c) => (
                       <tr key={c.key} style={{ borderTop: `1px solid ${C.line}`, textAlign: "right", background: winners.has(c.key) ? "rgba(212,168,67,.12)" : "transparent" }}>
-                        <td style={{ textAlign: "left", padding: "6px 8px", fontWeight: 600 }}>
+                        <td style={{ textAlign: "left", padding: `6px ${lado}px`, fontWeight: 600 }}>
                           {c.label} {winners.has(c.key) && <span style={{ color: C.gold }}>★</span>}
                           {c.nota && <div style={{ fontSize: 11.5, fontWeight: 500, color: "#7a8780" }}>{c.nota}</div>}
                         </td>
-                        <td style={{ padding: "6px 8px" }}>{c.frontPts}</td>
-                        <td style={{ padding: "6px 8px" }}>{c.backPts}</td>
-                        <td style={{ padding: "6px 8px", fontWeight: 700 }}>{c.matchPts}</td>
-                        <td style={{ padding: "6px 8px" }}>{b.meta.byeActive ? c.byePts : "·"}</td>
+                        <td style={{ padding: `6px ${lado}px` }}>{c.frontPts}</td>
+                        <td style={{ padding: `6px ${lado}px` }}>{c.backPts}</td>
+                        <td style={{ padding: `6px ${lado}px`, fontWeight: 700 }}>{c.matchPts}</td>
+                        <td style={{ padding: `6px ${lado}px` }}>{b.meta.byeActive ? c.byePts : "·"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -3247,23 +3360,7 @@ function PointsBreakdown({ breakdown, course = null }) {
                 {b.meta.matchVoid && <Chip tone="neutral">Match anulado</Chip>}
                 {b.meta.byeActive && <Chip tone="green">Bye en hoyos {b.meta.byeHoles.map((h) => nombreHoyo(course, h - 1)).join(", ")}</Chip>}
               </div>
-              {isOpen && (
-                <div style={{ overflowX: "auto", marginTop: 10, borderTop: `1px solid ${C.line}`, paddingTop: 10 }}>
-                  <div style={{ display: "grid", gridTemplateColumns: `120px repeat(18, minmax(22px,1fr))`, fontSize: 11.5, minWidth: 120 + 18 * 22 }}>
-                    <div style={{ fontWeight: 700, color: "#7a8780", padding: "3px 6px" }}>Hoyo</div>
-                    {Array.from({ length: 18 }, (_, h) => <div key={h} title={nombreHoyo(course, h)} style={{ textAlign: "center", fontWeight: 700, padding: "3px 0",
-                      color: esSegundaPasada(course, h) ? C.gold : "#7a8780" }}>{nroHoyo(course, h)}</div>)}
-                    {sorted.map((c) => (
-                      <React.Fragment key={c.key}>
-                        <div style={{ fontWeight: 600, padding: "3px 6px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{c.label}</div>
-                        {c.points.map((v, h) => (
-                          <div key={h} style={{ textAlign: "center", padding: "3px 0", color: v ? C.green : "#cfd8d0", fontWeight: v ? 800 : 400, background: v ? "rgba(63,164,106,.14)" : "transparent" }}>{v ? "●" : "·"}</div>
-                        ))}
-                      </React.Fragment>
-                    ))}
-                  </div>
-                </div>
-              )}
+              {isOpen && <HoyoAHoyo b={b} filas={sorted} scores={scores[breakdown.indexOf(b)]} course={course} regla8={regla8} enCelular={enCelular} />}
             </Card>
           );
         })}
@@ -3444,7 +3541,6 @@ function CambiarJugador({ g, grupos, libre, rapida, miembros, players, meId, ini
   // Si se abrió desde otro lado («¿No llegó? Sacarlo»), que quede a la vista.
   useEffect(() => { if ((inicial.sale || inicial.entra) && caja.current) caja.current.scrollIntoView({ block: "center" }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const corto = nombresCortos(g.playerIds, players);
-  const enLista = (l) => (l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} y ${l[l.length - 1]}`);
   const destinos = puedeMover ? grupos.filter((x) => x.id !== g.id && x.playerIds.length < 5) : [];
   const destino = destinos.find((x) => AL_GRUPO + x.id === entra) || null;
   const nadie = entra === NADIE;
