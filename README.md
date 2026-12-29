@@ -401,6 +401,16 @@ existe, quién lo organiza y cuántos van, y lleva a él.
 Las rondas rápidas de una comunidad funcionan igual: quien la empezó la puede
 consolidar.
 
+## Quién entra a una comunidad
+
+Cualquiera con cuenta puede **postular**. En la pestaña **Jugadores**, los
+administradores aceptan o rechazan, sacan a un miembro, lo bloquean o lo
+desbloquean. A quien se rechaza se le vuelve a ofrecer **Postular**; a quien se
+bloquea, no, hasta que lo desbloqueen.
+
+Con varios administradores vale **lo último que se decidió sobre cada persona**, sea
+quien sea el que lo decidió y aunque otro celular tuviera la lista de antes.
+
 ## Inscripción y armado de grupos
 
 Los inscritos se numeran por **orden de llegada**, y ese orden manda si hay que
@@ -644,6 +654,13 @@ por el último cambio de cada jugador (`lugarAt`, con su hora), no por el celula
 más anotó: así, quien fue sacado no reaparece porque otro siguiera anotando. Y en
 cada puesta al día, si a la nube le falta algo que ese celular tiene, lo vuelve a
 subir.
+
+Con la gente de una comunidad es igual. Las postulaciones y los bloqueos de todos los
+celulares **se suman**, para que ninguna postulación se pierda; pero sobre cada persona
+manda la última decisión de un administrador (`decididoAt`, con su hora). Sin esa hora
+no había cómo quitar a nadie: al rechazado y al desbloqueado los devolvía, a los pocos
+segundos, la lista vieja de otro celular. La hora la guarda la base solo si viene de un
+administrador; postular no lleva hora, y por eso el rechazado puede volver a postular.
 
 Las rondas de una comunidad se filtran preguntando quién es miembro. Una ronda
 casual no tiene comunidad a la que preguntarle, así que va **sola en su fila** y

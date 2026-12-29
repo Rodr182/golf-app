@@ -1657,9 +1657,22 @@ function eventosDeEseDia(events, cid, fecha, courseId) {
   const delDia = vivos(events).filter((e) => e.communityId === cid && !e.quick && !!fecha && e.date === fecha);
   return { igual: delDia.find((e) => e.courseId === courseId) || null, otros: delDia.filter((e) => e.courseId !== courseId) };
 }
-// Comunidades: gana la versión con _rev mayor, pero SIEMPRE se unen las
-// postulaciones y los bloqueados — así una postulación no se pierde si un
-// admin edita las reglas al mismo tiempo.
+/* ---- LO QUE UN ADMINISTRADOR DECIDE SOBRE ALGUIEN ----
+   Aceptar, rechazar, sacar, bloquear, desbloquear, hacer admin. Se anota la hora
+   (`decididoAt`), y al juntar dos celulares vale la última decisión sobre esa persona. Sin
+   eso no había cómo quitar a nadie: postulantes y bloqueados siempre se suman, para que una
+   postulación no se pierda, así que al rechazado (y al desbloqueado) lo devolvía la lista
+   vieja de cualquier otro celular. Postular no lleva hora: con la misma decisión se suman,
+   y por eso el rechazado puede volver a postular. La base solo le acepta esto a un
+   administrador (supabase/reglas/proteger_listas.sql). */
+const cuandoSeDecidio = (c, pid) => (c.decididoAt || {})[pid] || 0;
+const decidir = (c, pid, cambios) => ({ ...c, ...cambios,
+  // La hora nunca retrocede: el reloj de otro celular puede ir adelantado.
+  decididoAt: { ...(c.decididoAt || {}), [pid]: Math.max(Date.now(), cuandoSeDecidio(c, pid) + 1) } });
+/* Comunidades: gana la versión con _rev mayor (las reglas, el nombre…), y las
+   postulaciones y los bloqueados SIEMPRE se suman — así una postulación no se pierde si un
+   admin edita las reglas al mismo tiempo. Menos la gente sobre la que un lado tiene una
+   decisión posterior a la del otro: de ella vale lo que diga ese lado. */
 function mergeCommunities(localList, remoteList) {
   const rIdx = {}; (remoteList || []).forEach((c) => { if (c && c.id != null) rIdx[c.id] = c; });
   const seen = new Set();
@@ -1667,12 +1680,19 @@ function mergeCommunities(localList, remoteList) {
     seen.add(lc.id);
     const rc = rIdx[lc.id];
     if (!rc) return lc;
-    const base = (lc._rev || 0) >= (rc._rev || 0) ? lc : rc;
-    const blocked = [...new Set([...(lc.blocked || []), ...(rc.blocked || [])])];
-    const members = new Set(base.members || []);
-    const applicants = [...new Set([...(lc.applicants || []), ...(rc.applicants || [])])]
-      .filter((id) => !members.has(id) && !blocked.includes(id));
-    return { ...base, applicants, blocked };
+    const [base, otra] = (lc._rev || 0) >= (rc._rev || 0) ? [lc, rc] : [rc, lc];
+    const vigentes = (c, contra, campo) => (c[campo] || []).filter((id) => cuandoSeDecidio(c, id) >= cuandoSeDecidio(contra, id));
+    const sumar = (campo) => [...new Set([...vigentes(lc, rc, campo), ...vigentes(rc, lc, campo)])];
+    const unida = { ...base, applicants: sumar("applicants"), blocked: sumar("blocked") };
+    const posteriores = Object.entries(otra.decididoAt || {}).filter(([id, t]) => t > cuandoSeDecidio(base, id));
+    if (posteriores.length) unida.decididoAt = { ...(base.decididoAt || {}), ...Object.fromEntries(posteriores) };
+    // Quién es miembro, y quién administra, lo dice la versión… o la decisión posterior.
+    posteriores.forEach(([id]) => ["members", "admins"].forEach((campo) => {
+      const esta = (base[campo] || []).includes(id), va = (otra[campo] || []).includes(id);
+      if (esta !== va) unida[campo] = va ? [...(unida[campo] || []), id] : unida[campo].filter((x) => x !== id);
+    }));
+    unida.applicants = unida.applicants.filter((id) => !(unida.members || []).includes(id) && !unida.blocked.includes(id));
+    return unida;
   });
   (remoteList || []).forEach((rc) => { if (rc && !seen.has(rc.id)) out.push(rc); });
   return out;
@@ -1889,8 +1909,9 @@ async function subirColeccion(k, v, intento) {
 /* ¿A la nube le falta algo de lo que tiene este celular? Pasa si alguien con la
    versión anterior de la app guardó encima, o si la subida falló y después volvió la
    señal: aquí se ve completo y los demás no lo tienen. Solo cuenta lo que la fusión
-   siempre conserva (una versión más nueva, un cambio de grupo, un golpe): una vez
-   subido no hay motivo para insistir, y dos celulares no se contestan sin parar. */
+   siempre conserva (una versión más nueva, un cambio de grupo, un golpe, lo que un
+   administrador decidió sobre alguien): una vez subido no hay motivo para insistir, y dos
+   celulares no se contestan sin parar. */
 function faltaEnLaNube(mias, nube) {
   const alla = {}; (nube || []).forEach((x) => { if (x && x.id != null) alla[x.id] = x; });
   return (mias || []).some((m) => {
@@ -1898,6 +1919,7 @@ function faltaEnLaNube(mias, nube) {
     const n = alla[m.id];
     if (!n || (m._rev || 0) > (n._rev || 0)) return true;
     if (Object.entries(m.lugarAt || {}).some(([pid, l]) => !(n.lugarAt || {})[pid] || n.lugarAt[pid].t < l.t)) return true;
+    if (Object.entries(m.decididoAt || {}).some(([pid, t]) => t > cuandoSeDecidio(n, pid))) return true;
     return (m.groups || []).some((g) => {
       const suyos = ((n.groups || []).find((x) => x.id === g.id) || {}).scores || {};
       return Object.entries(g.scores || {}).some(([pid, t]) => (t || []).some((v, h) => v !== "" && v != null && !hayGolpes([(suyos[pid] || [])[h]])));
@@ -6066,25 +6088,24 @@ function CommunityDetail({ community, rounds, roundsStats, players, communities,
   const toggleAdmin = (pid) => {
     const admins = community.admins || [];
     const next = admins.includes(pid) ? admins.filter((x) => x !== pid) : [...admins, pid];
-    onUpdateCommunity({ ...community, admins: next });
+    onUpdateCommunity(decidir(community, pid, { admins: next }));
   };
   const applicants = community.applicants || [];
   const blocked = community.blocked || [];
-  const approve = (pid) => onUpdateCommunity({
-    ...community,
+  const approve = (pid) => onUpdateCommunity(decidir(community, pid, {
     members: community.members.includes(pid) ? community.members : [...community.members, pid],
     applicants: applicants.filter((x) => x !== pid),
-  });
-  const reject = (pid) => onUpdateCommunity({ ...community, applicants: applicants.filter((x) => x !== pid) });
+  }));
+  const reject = (pid) => onUpdateCommunity(decidir(community, pid, { applicants: applicants.filter((x) => x !== pid) }));
   const removeMember = (pid) => {
     if (!window.confirm(`¿Sacar a ${resolveName(pid, players)} de la comunidad?`)) return;
-    onUpdateCommunity({ ...community, members: community.members.filter((x) => x !== pid), admins: (community.admins || []).filter((x) => x !== pid) });
+    onUpdateCommunity(decidir(community, pid, { members: community.members.filter((x) => x !== pid), admins: (community.admins || []).filter((x) => x !== pid) }));
   };
   const blockMember = (pid) => {
     if (!window.confirm(`¿Bloquear a ${resolveName(pid, players)}? No podrá volver a postular hasta que lo desbloquees.`)) return;
-    onUpdateCommunity({ ...community, members: community.members.filter((x) => x !== pid), admins: (community.admins || []).filter((x) => x !== pid), applicants: applicants.filter((x) => x !== pid), blocked: [...blocked, pid] });
+    onUpdateCommunity(decidir(community, pid, { members: community.members.filter((x) => x !== pid), admins: (community.admins || []).filter((x) => x !== pid), applicants: applicants.filter((x) => x !== pid), blocked: [...blocked, pid] }));
   };
-  const unblock = (pid) => onUpdateCommunity({ ...community, blocked: blocked.filter((x) => x !== pid) });
+  const unblock = (pid) => onUpdateCommunity(decidir(community, pid, { blocked: blocked.filter((x) => x !== pid) }));
 
   /* SUGERENCIAS: cualquier miembro puede proponer una cancha o una modalidad y
      le llega al administrador, que es quien puede aplicarlas. Antes eso se
@@ -7375,7 +7396,7 @@ export default function App() {
     faltanFechas.current = falta;
   }
 
-  const loMio = useRef({}); loMio.current = { rondas: roundsAll, eventos: eventsAll };
+  const loMio = useRef({}); loMio.current = { rondas: roundsAll, eventos: eventsAll, comunidades: communitiesRaw };
   const repuestas = useRef({}); // qué se volvió a subir de cada fila, y cuántas veces lo mismo
 
   // SINCRONIZACIÓN EN VIVO (modo nube): cada 15s se traen los datos compartidos
@@ -7427,19 +7448,20 @@ export default function App() {
         /* Y al revés: lo que este celular tiene y a la nube le falta se vuelve a subir
            (o lo que no se pudo guardar, ahora que hay señal). Si lo mismo sigue
            faltando después de varios intentos, se deja: no es cuestión de insistir. */
-        const reponer = (raiz, filas, fusionar, mias) => {
-          const porFila = repartirEnFilas(raiz, mias);
+        const reponer = (porFila, filas, fusionar, propias = (lista) => lista) => {
           (filas || []).forEach(({ key, value }) => {
             if (!porFila[key] || !Array.isArray(value) || syncStatus.pendientes.has(key)) return;
             const juntas = fusionar(porFila[key], value);
-            if (!syncStatus.fallidas.has(key) && !faltaEnLaNube(juntas, value)) return;
+            if (!syncStatus.fallidas.has(key) && !faltaEnLaNube(propias(juntas), value)) return;
             const que = juntas.map((x) => x._rev || 0).join(), van = repuestas.current[key] || {};
             repuestas.current[key] = { que, veces: van.que === que ? van.veces + 1 : 1 };
             if (repuestas.current[key].veces <= 8) store.set(key, juntas);
           });
         };
-        reponer(RAIZ_RONDAS, rondas.data, mergeByIdRev, loMio.current.rondas);
-        reponer(RAIZ_EVENTOS, eventos.data, mergeEvents, loMio.current.eventos);
+        reponer(repartirEnFilas(RAIZ_RONDAS, loMio.current.rondas), rondas.data, mergeByIdRev);
+        reponer(repartirEnFilas(RAIZ_EVENTOS, loMio.current.eventos), eventos.data, mergeEvents);
+        // De las comunidades, solo las que administra: lo demás la base no se lo aceptaría.
+        reponer({ gb_comm_v2: sinHistorico(loMio.current.comunidades) }, globales.data, mergeCommunities, (lista) => lista.filter((c) => isAdmin(c, me.id)));
       } catch {}
     };
     const iv = setInterval(tick, 15000);

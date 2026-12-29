@@ -145,12 +145,17 @@ jobs:
           # El _rev sube fuerte para que esta versión gane a la de cualquier celular.
           # Y cambia updated_at, que es como un celular sabe que la fila ya no está
           # como la leyó: sin eso, uno que guardara en ese instante pisaría esto.
+          # decididoAt es la hora de la decisión, como cuando un administrador saca a
+          # alguien: sin ella, su postulación volvía desde un celular que la tuviera.
           r=$(q "update public.collections set value = (
                    select jsonb_agg(c || jsonb_build_object(
                      'members', coalesce((select jsonb_agg(m) from jsonb_array_elements_text(coalesce(c->'members','[]'::jsonb)) m
                                            where m <> \$uid\$${id}\$uid\$), '[]'::jsonb),
                      'applicants', coalesce((select jsonb_agg(a) from jsonb_array_elements_text(coalesce(c->'applicants','[]'::jsonb)) a
                                               where a <> \$uid\$${id}\$uid\$), '[]'::jsonb),
+                     'decididoAt', coalesce(c->'decididoAt','{}'::jsonb) || jsonb_build_object(\$uid\$${id}\$uid\$,
+                                     greatest(floor(extract(epoch from now()) * 1000)::bigint,
+                                              coalesce((c->'decididoAt'->>\$uid\$${id}\$uid\$)::bigint, 0) + 1)),
                      '_rev', (coalesce((c->>'_rev')::int, 0) + 100)))
                    from jsonb_array_elements(value) c), updated_at = now()
                  where key='gb_comm_v2';")

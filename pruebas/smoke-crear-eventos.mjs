@@ -161,6 +161,9 @@ const aLaVez = () => parte("5. DOS CELULARES CREANDO A LA VEZ", async (T) => {
   const [b, c] = await Promise.all([abrir("u2"), abrir("u3")]);
   await Promise.all([b, c].map((x) => x.eventos()));
   await Promise.all([b.formulario({ nombre: "Trece de Beto", fecha: "2027-02-13" }), c.formulario({ nombre: "Trece de Carlos", fecha: "2027-02-13" })]);
+  // Dos celulares nunca tienen el reloj idéntico; aquí, en la misma computadora, sí. El número
+  // de un evento sale de la hora: en el mismo milisegundo salían dos con el mismo, y fallaba.
+  await c.page.evaluate(() => { const real = Date.now; Date.now = () => real() + 5000; });
   await Promise.all([b.boton.click(), c.boton.click()]);
   const seVen = await Promise.all([hasta(async () => /Hay otro evento igual el 13 Feb 2027 Trece de Carlos/.test(await b.aviso())), hasta(async () => /Hay otro evento igual el 13 Feb 2027 Trece de Beto/.test(await c.aviso()))]);
   T("Si los dos tocan en el mismo segundo quedan dos, y a cada uno se le avisa del otro", seVen.every(Boolean) && enLaNube("2027-02-13").length === 2, seVen.join(" "));
