@@ -144,14 +144,19 @@ jobs:
           # se intentó y el motivo: ni correos ni direcciones, porque esto es público.
           # Desde septiembre de 2026 todos los registros están en una sola tabla, "logs".
           # https://supabase.com/changelog/48235-migration-of-supabase-management-api-logs-all-analytics-endpoint-to-logs-endpoint
-          registro() {   # $1: cómo se llama la columna que dice de qué registro es cada línea
+          sin_datos() { sed -E 's/[^[:space:]"<>:,]+@[^[:space:]"<>,]+/(correo)/g; s/[0-9]{1,3}([.][0-9]{1,3}){3}/(ip)/g'; }
+          registro() {   # $1: las columnas · $2: la que dice de qué registro es cada línea
             api -G "https://api.supabase.com/v1/projects/$ref/analytics/endpoints/logs" \
               --data-urlencode "iso_timestamp_start=$(date -u -d '1439 minutes ago' +%Y-%m-%dT%H:%M:00Z)" \
               --data-urlencode "iso_timestamp_end=$(date -u +%Y-%m-%dT%H:%M:00Z)" \
-              --data-urlencode "sql=select * from logs where $1 = 'auth_logs' order by timestamp desc limit 1000"
+              --data-urlencode "sql=select $1 from logs where $2 = 'auth_logs' order by timestamp desc limit 1000"
           }
-          lineas=$(registro source)
-          echo "$lineas" | jq -e '.result | type == "array"' > /dev/null 2>&1 || lineas=$(registro source_name)
+          # La documentación no es clara con los nombres: se usa la primera que conteste.
+          for origen in source source_name; do for columnas in "timestamp, event_message, log_attributes" "timestamp, event_message"; do
+            lineas=$(registro "$columnas" "$origen")
+            echo "$lineas" | jq -e '.result | type == "array"' > /dev/null 2>&1 && break 2
+            echo "   ($origen; $columnas: $(echo "$lineas" | jq -r '(.error // .message // "sin respuesta") | tostring' 2>/dev/null | sin_datos | cut -c1-120))"
+          done; done
           echo "$lineas" | jq -r '
             def limpio: tostring | gsub("[^\\s\"<>:,]+@[^\\s\"<>,]+"; "(correo)") | gsub("[0-9]{1,3}([.][0-9]{1,3}){3}"; "(ip)") | .[0:140];
             def objeto: if type == "object" then . elif type == "string" then (fromjson? // {} | if type == "object" then . else {} end) else {} end;
