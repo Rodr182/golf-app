@@ -142,18 +142,30 @@ jobs:
           # Del registro de Supabase, que guarda un día. Sirve para distinguir "la
           # contraseña no es" de "el registro le da un error". Salen la hora (UTC), qué
           # se intentó y el motivo: ni correos ni direcciones, porque esto es público.
-          api -G "https://api.supabase.com/v1/projects/$ref/analytics/endpoints/logs.all" \
+          # Desde septiembre de 2026 todos los registros están en una sola tabla, "logs".
+          # https://supabase.com/changelog/48235-migration-of-supabase-management-api-logs-all-analytics-endpoint-to-logs-endpoint
+          registro() {   # $1: cómo se llama la columna que dice de qué registro es cada línea
+            api -G "https://api.supabase.com/v1/projects/$ref/analytics/endpoints/logs" \
               --data-urlencode "iso_timestamp_start=$(date -u -d '1439 minutes ago' +%Y-%m-%dT%H:%M:00Z)" \
               --data-urlencode "iso_timestamp_end=$(date -u +%Y-%m-%dT%H:%M:00Z)" \
-              --data-urlencode "sql=select event_message from auth_logs where event_message like '%/signup%' or event_message like '%/recover%' or event_message like '%\"error\"%' order by timestamp desc limit 1000" \
-            | jq -r 'def limpio: tostring | gsub("[^\\s\"<>:,]+@[^\\s\"<>,]+"; "(correo)") | gsub("[0-9]{1,3}([.][0-9]{1,3}){3}"; "(ip)") | .[0:140];
-                     if (.result | type) != "array" then "No se pudo leer el registro: " + ((.error // .message // .) | limpio)
-                     else [.result[].event_message | fromjson? | select(.path != null)
-                           | {hora: ((.time // "") | .[0:13]), que: .path,
-                              resultado: (if .error != null then ((.error_code // "") + " " + (.error | limpio)) else "terminó con " + ((.status // "?") | tostring) end)}]
-                          | group_by([.hora, .que, .resultado]) | map("\(.[0].hora)h  \(.[0].que)  \(.[0].resultado)  ×\(length)")
-                          | if length == 0 then "Nada en el último día." else .[] end
-                     end'
+              --data-urlencode "sql=select * from logs where $1 = 'auth_logs' order by timestamp desc limit 1000"
+          }
+          lineas=$(registro source)
+          echo "$lineas" | jq -e '.result | type == "array"' > /dev/null 2>&1 || lineas=$(registro source_name)
+          echo "$lineas" | jq -r '
+            def limpio: tostring | gsub("[^\\s\"<>:,]+@[^\\s\"<>,]+"; "(correo)") | gsub("[0-9]{1,3}([.][0-9]{1,3}){3}"; "(ip)") | .[0:140];
+            def objeto: if type == "object" then . elif type == "string" then (fromjson? // {} | if type == "object" then . else {} end) else {} end;
+            def leer: ((.log_attributes | objeto) + (.metadata | objeto) + (.event_message | objeto)) as $x
+              | {hora: (($x.time // .timestamp // "") | tostring | .[0:13]), que: $x.path, error: $x.error, clase: $x.error_code, estado: $x.status};
+            if (.result | type) != "array" then "No se pudo leer el registro: " + ((.error // .message // .) | limpio)
+            else .result as $todas | [$todas[] | leer | select(.que != null)] as $leidas
+              | if ($todas | length) > 0 and ($leidas | length) == 0 then "Hay \($todas | length) líneas que no sé leer. Sus columnas: \($todas[0] | keys | join(", "))"
+                else "(\($todas | length) líneas en el registro)",
+                     ($leidas | map(select(.error != null or (.que | test("signup|recover"))))
+                      | map("\(.hora)h  \(.que | limpio)  " + (if .error != null then "\(.clase // "") \(.error | limpio)" else "terminó con \(.estado // "?")" end))
+                      | group_by(.) | map("\(.[0])  ×\(length)") | if length == 0 then "Ningún error ni registro nuevo." else .[] end)
+                end
+            end'
 
           echo ""
           echo "== Cómo manda los correos el proyecto =="
