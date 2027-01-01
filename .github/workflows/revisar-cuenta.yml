@@ -116,17 +116,17 @@ jobs:
 
           # Con un email mal escrito la cuenta existe, pero no con el que la persona
           # cree. Se busca por nombre (sin tildes; acepta una expresión regular, para
-          # un apellido que pudo escribirse de varias formas) entre los jugadores y en
-          # los emails. Del nombre salen solo las iniciales: este registro es público.
+          # un apellido que pudo escribirse de varias formas) entre los jugadores, tengan
+          # cuenta o no, y en los emails. Del nombre salen solo las iniciales: este registro es público.
           if [ -n "$NOMBRE" ]; then
             echo ""
             echo "== Cuentas a ese nombre =="
-            q "with j as (select u.id::text as id, u.email, u.created_at, u.last_sign_in_at,
+            q "with j as (select coalesce(u.id::text, p->>'id') as id, u.id is not null as tiene_cuenta, coalesce(p->>'_deleted', 'false') as ficha_borrada, u.email, u.created_at, u.last_sign_in_at,
                                  coalesce(p->>'name', u.raw_user_meta_data->>'name', '') as nombre, coalesce(p->>'last', u.raw_user_meta_data->>'last', '') as apellido,
                                  translate(lower(concat_ws(' ', p->>'name', p->>'last', p->>'last2', u.raw_user_meta_data->>'name', u.raw_user_meta_data->>'last', u.email)), 'áéíóúüñ', 'aeiouun') as texto
                           from auth.users u
-                          left join (select x as p from public.collections k, jsonb_array_elements(k.value) x where k.key = 'gb_players_v2') f on p->>'id' = u.id::text)
-               select id, left(nombre, 1) || '. ' || left(apellido, 1) || '.' as iniciales,
+                          full join (select x as p from public.collections k, jsonb_array_elements(k.value) x where k.key = 'gb_players_v2') f on p->>'id' = u.id::text)
+               select id, tiene_cuenta, ficha_borrada, left(nombre, 1) || '. ' || left(apellido, 1) || '.' as iniciales,
                       regexp_replace(email, '^([^@]{0,2})[^@]*@((gmail|hotmail|outlook|yahoo|live|icloud)[.])?.*\$', '\\1***@\\3…') as email,
                       created_at, last_sign_in_at as ultima_entrada,
                       (select count(*) from public.collections k, jsonb_array_elements(k.value) c where k.key = 'gb_comm_v2' and c->'members' ? j.id) as comunidades
@@ -136,6 +136,24 @@ jobs:
           echo ""
           echo "== Cuentas creadas en los últimos 15 días (cuántas por día) =="
           q "select created_at::date as dia, count(*) as cuentas from auth.users where created_at > now() - interval '15 days' group by 1 order by 1;"
+
+          echo ""
+          echo "== Lo que falló al entrar o registrarse en las últimas 24 horas (de todos) =="
+          # Del registro de Supabase, que guarda un día. Sirve para distinguir "la
+          # contraseña no es" de "el registro le da un error". Salen la hora (UTC), qué
+          # se intentó y el motivo: ni correos ni direcciones, porque esto es público.
+          api -G "https://api.supabase.com/v1/projects/$ref/analytics/endpoints/logs.all" \
+              --data-urlencode "iso_timestamp_start=$(date -u -d '1439 minutes ago' +%Y-%m-%dT%H:%M:00Z)" \
+              --data-urlencode "iso_timestamp_end=$(date -u +%Y-%m-%dT%H:%M:00Z)" \
+              --data-urlencode "sql=select event_message from auth_logs where event_message like '%/signup%' or event_message like '%/recover%' or event_message like '%\"error\"%' order by timestamp desc limit 1000" \
+            | jq -r 'def limpio: tostring | gsub("[^\\s\"<>:,]+@[^\\s\"<>,]+"; "(correo)") | gsub("[0-9]{1,3}([.][0-9]{1,3}){3}"; "(ip)") | .[0:140];
+                     if (.result | type) != "array" then "No se pudo leer el registro: " + ((.error // .message // .) | limpio)
+                     else [.result[].event_message | fromjson? | select(.path != null)
+                           | {hora: ((.time // "") | .[0:13]), que: .path,
+                              resultado: (if .error != null then ((.error_code // "") + " " + (.error | limpio)) else "terminó con " + ((.status // "?") | tostring) end)}]
+                          | group_by([.hora, .que, .resultado]) | map("\(.[0].hora)h  \(.[0].que)  \(.[0].resultado)  ×\(length)")
+                          | if length == 0 then "Nada en el último día." else .[] end
+                     end'
 
           echo ""
           echo "== Cómo manda los correos el proyecto =="
