@@ -74,6 +74,24 @@ El logo (una G con su bandera) está en `scripts/icono/logo.svg`. Si se cambia,
 `frontend/public/` (el de Android va con el dibujo un poco más chico, porque
 cada teléfono lo recorta a su manera: círculo, gota o cuadrado).
 
+## Si alguien no puede entrar
+
+Lo más común es que **todavía no tenga cuenta**. Antes la app solo decía «Email
+o contraseña incorrectos», y al pedir recuperar la contraseña, que le había
+llegado un correo «si tiene una cuenta»: la persona se quedaba esperándolo. Ahora
+las dos pantallas le preguntan si todavía no tiene cuenta y la llevan a crearla
+con el email ya puesto. Y si al crearla resulta que ya tenía una, la llevan a entrar.
+
+El aviso es el mismo para todos, tenga cuenta o no: si la app dijera qué emails
+tienen una, cualquiera podría averiguar quién la usa. Eso solo se sabe al querer
+crear una cuenta con ese email.
+
+Cuando lo que falla es otra cosa (no hay señal, hubo muchos intentos seguidos, una
+casilla quedó en blanco) dice eso, y no que la contraseña está mal.
+
+Para saber si un email tiene cuenta está la acción `Revisar una cuenta` (pestaña
+Actions): no cambia nada, y el email no queda a la vista en el registro.
+
 ## Si olvidaste tu contraseña
 
 En la pantalla de inicio de sesión: **¿Olvidaste tu contraseña?** → escribes

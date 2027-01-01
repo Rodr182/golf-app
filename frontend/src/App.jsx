@@ -2249,6 +2249,15 @@ const cargarDeNuevo = () => setTimeout(async function probar() {
    Entrar no lo pide: quien ya tiene una más corta sigue entrando igual. */
 const MIN_PASS = 8;
 
+/* No es por lo que escribió: no hubo señal, o el servidor no contestó. Se mira el nombre del
+   error porque el texto cambia con el teléfono (en el iPhone es «Load failed»). */
+const sinSenal = (error) => error.name === "AuthRetryableFetchError" || /fetch|network/i.test(error.message);
+const noSePudo = (que, error) => `No se pudo ${que}. ` + (sinSenal(error) ? "Revisa tu conexión y vuelve a intentar."
+  : error.status === 429 ? "Hubo muchos intentos seguidos: espera unos minutos y vuelve a intentar." : error.message);
+/* Con mala señal un pedido puede quedar colgado varios minutos, y el botón esperando. A los
+   15 segundos se da por no contestado, para que pueda volver a intentar. */
+const aTiempo = (pedido) => Promise.race([pedido, new Promise((r) => setTimeout(r, 15000, { error: { name: "AuthRetryableFetchError" } }))]);
+
 /* Pantalla para elegir la contraseña nueva tras abrir el enlace del correo */
 function NuevaPassword({ onListo }) {
   const [pass, setPass] = useState("");
@@ -2287,8 +2296,7 @@ function NuevaPassword({ onListo }) {
     if (error) {
       setErr(/expired|invalid|missing/i.test(error.message)
         ? "El enlace ya venció. Pide uno nuevo desde «¿Olvidaste tu contraseña?»."
-        : /fetch|network/i.test(error.message) ? "No se pudo guardar. Revisa tu conexión y vuelve a intentar."
-          : "No se pudo cambiar: " + error.message);
+        : noSePudo("guardar", error));
       return;
     }
     listo("Contraseña actualizada", "Ya puedes usar la app con tu contraseña nueva.");
@@ -2327,6 +2335,9 @@ function NuevaPassword({ onListo }) {
   );
 }
 
+const NO_COINCIDEN = "Email o contraseña incorrectos.", YA_TIENE = "Ese email ya está registrado.",
+  MAL_ESCRITO = "Ese email no parece bien escrito. Revísalo.";
+
 /* `verVideos`: los videos de «Cómo se usa», que se pueden ver antes de tener
    cuenta. Lo maneja la app (es su vista "ayuda"), para que al volver y entrar
    se llegue al inicio y no otra vez a los videos. */
@@ -2338,69 +2349,103 @@ function Auth({ onAuth, players, setPlayers, verVideos = false, setVerVideos = (
   useEffect(() => { if (enlaceDelCorreo() === "no sirve") limpiarHash(); }, []);
   const [aviso, setAviso] = useState("");      // mensaje verde (recuperación enviada)
   const [enviando, setEnviando] = useState(false);
+  const [conCuenta, setConCuenta] = useState("");   // el email que, al querer crearla, resultó tener cuenta
   const upd = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const casillaEmail = useRef(null), casillaPass = useRef(null);
+
+  /* La contraseña no pasa de una pantalla a otra: llegaba escrita (solo se ven puntos) y al
+     escribirla otra vez encima ya no coincidía con la repetida. */
+  const visita = useRef(0);
+  const irA = (m) => {
+    if (m === mode) return;   // la pestaña «Crear cuenta» se llama igual que el botón: tocarla no borra nada
+    visita.current++; setMode(m); setErr(""); setAviso(""); setEnviando(false); setF({ ...f, pass: "", pass2: "" });
+    window.scrollTo(0, 0);
+  };
+  /* Lo que se le contesta: un problema, o un aviso bueno. Si mientras tanto pasó a otra
+     pantalla, ya no va. Lo que se le había dicho antes sigue a la vista hasta que hay
+     respuesta: al quitarlo, los botones se corrían justo cuando los estaba tocando. */
+  const responder = () => {
+    const esta = visita.current;
+    return (problema, bueno = "") => { if (esta === visita.current) { setErr(problema); setAviso(bueno); setEnviando(false); } };
+  };
+
+  /* Adónde ir cuando volver a intentar no sirve. Quien todavía no tenía cuenta daba vueltas
+     entre «incorrectos» y esperar un correo que nunca iba a llegar. Se le ofrece a cualquiera,
+     tenga cuenta o no: decir quién tiene permitiría averiguarlo. */
+  const camino = err === YA_TIENE ? { va: "login", titulo: "Entonces ya tienes cuenta", texto: "Entra con tu contraseña. Si no la recuerdas, ahí mismo puedes poner otra.", boton: "Ir a iniciar sesión" }
+    : f.email === conCuenta ? null
+      : err === NO_COINCIDEN ? { va: "signup", titulo: "¿Todavía no tienes cuenta?", texto: "Créala con este mismo email: es una sola vez y entras de inmediato.", boton: "Crear mi cuenta" }
+        : aviso ? { va: "signup", titulo: "¿No te llega?", texto: "Puede que todavía no tengas cuenta, o que la hicieras con otro email.", boton: "Crear mi cuenta" } : null;
 
   /* Recuperar contraseña: Supabase manda un correo con un enlace de vuelta a
      la app; al abrirlo se muestra la pantalla para elegir la nueva clave. */
   const recuperar = async () => {
-    setErr(""); setAviso("");
-    const email = f.email.trim();
-    if (!email) { setErr("Escribe tu email para enviarte el enlace."); return; }
-    if (!CLOUD) { setErr("En modo local no hay recuperación por correo: las cuentas viven solo en este navegador."); return; }
+    const dice = responder(), email = f.email.trim();
+    if (!email) return dice("Escribe tu email para enviarte el enlace.");
+    if (!CLOUD) return dice("En modo local no hay recuperación por correo: las cuentas viven solo en este navegador.");
     setEnviando(true);
     try {
       const volverA = window.location.origin + window.location.pathname;
-      const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: volverA });
+      const { error } = await aTiempo(sb.auth.resetPasswordForEmail(email, { redirectTo: volverA }));
       // No se distingue si el email existe o no: decirlo permitiría averiguar
       // quién tiene cuenta. El mensaje es el mismo en ambos casos. Pero si el
       // correo no salió, se dice: antes figuraba como enviado y se quedaban esperándolo.
       const por = error ? `${error.message}` : "";
       if (!error) {
-        setAviso(`Si ${email} tiene una cuenta, le llegó un correo con el enlace para cambiar la contraseña. Revisa también la carpeta de spam.`);
+        dice("", `Si ${email} tiene una cuenta, le llegó un correo con el enlace para cambiar la contraseña. Revisa también la carpeta de spam.`);
       } else if (/seconds/i.test(por)) {
-        setErr("Ya se envió un correo hace poco. Espera un minuto y vuelve a intentar.");
+        dice("Ya se envió un correo hace poco. Espera un minuto y vuelve a intentar.");
       } else if (error.status === 429 || /rate limit/i.test(por)) {
-        setErr("En la última hora ya salieron todos los correos que se pueden mandar. Vuelve a intentar en una hora.");
+        dice("En la última hora ya salieron todos los correos que se pueden mandar. Vuelve a intentar en una hora.");
       } else if (/validate|invalid/i.test(por)) {
-        setErr("Ese email no parece bien escrito. Revísalo.");
+        dice(MAL_ESCRITO);
       } else {
-        setErr("No se pudo enviar el correo. Revisa tu conexión y vuelve a intentar en un rato.");
+        dice("No se pudo enviar el correo. Revisa tu conexión y vuelve a intentar en un rato.");
       }
-    } catch { setErr("No se pudo enviar el correo. Revisa tu conexión."); }
-    setEnviando(false);
+    } catch { dice("No se pudo enviar el correo. Revisa tu conexión."); }
   };
 
   const submit = async () => {
-    setErr("");
+    /* Lo que se ve en las casillas: hay navegadores que rellenan solos la contraseña guardada
+       sin avisarle a la app, y se mandaba en blanco. */
+    const dice = responder(), email = casillaEmail.current.value, pass = casillaPass.current.value;
+    setF({ ...f, email, pass });
     // MODO NUBE: cuentas seguras con Supabase Auth (la contraseña nunca se guarda en la app)
     if (CLOUD) {
       try {
         if (mode === "login") {
-          const { data, error } = await sb.auth.signInWithPassword({ email: f.email, password: f.pass });
-          if (error) { setErr("Email o contraseña incorrectos."); return; }
+          if (!email || !pass) return dice("Escribe tu email y tu contraseña.");
+          setEnviando(true);
+          const { data, error } = await aTiempo(sb.auth.signInWithPassword({ email, password: pass }));
+          // Sin señal también decía «incorrectos», y se ponían a buscar otra contraseña.
+          if (error) return dice(error.code !== "invalid_credentials" && !/invalid login/i.test(error.message) ? noSePudo("entrar", error)
+            : email === conCuenta ? "Esa no es la contraseña de tu cuenta. Si no la recuerdas, toca «¿Olvidaste tu contraseña?»." : NO_COINCIDEN);
           onAuth({ cloudUser: data.user });
         } else {
-          if (!f.name || !f.email || !f.pass) { setErr("Completa los campos obligatorios."); return; }
-          if (f.pass !== f.pass2) { setErr("Las contraseñas no coinciden."); return; }
-          if (f.pass.length < MIN_PASS) { setErr(`La contraseña debe tener al menos ${MIN_PASS} caracteres.`); return; }
-          const { data, error } = await sb.auth.signUp({ email: f.email, password: f.pass, options: { data: { name: f.name, last: f.last, last2: f.last2, birth: f.birth, hcp: f.hcp === "" ? null : parseInt(f.hcp) } } });
-          if (error) { setErr(/already|registered/i.test(error.message) ? "Ese email ya está registrado." : "No se pudo crear la cuenta: " + error.message); return; }
-          if (!data.session) { setErr("Cuenta creada. Revisa tu correo para confirmarla y luego inicia sesión."); return; }
+          if (!f.name || !email || !pass) return dice("Completa los campos obligatorios.");
+          if (!/@.+\../.test(email)) return dice(MAL_ESCRITO);   // sin el «.com» la cuenta se creaba, y después no podía entrar
+          if (pass !== f.pass2) return dice("Las contraseñas no coinciden.");
+          if (pass.length < MIN_PASS) return dice(`La contraseña debe tener al menos ${MIN_PASS} caracteres.`);
+          setEnviando(true);
+          const { data, error } = await aTiempo(sb.auth.signUp({ email, password: pass, options: { data: { name: f.name, last: f.last, last2: f.last2, birth: f.birth, hcp: f.hcp === "" ? null : parseInt(f.hcp) } } }));
+          if (error && /already|registered/i.test(error.message)) { setConCuenta(email); return dice(YA_TIENE); }
+          if (error) return dice(/validate|invalid/i.test(error.message) ? MAL_ESCRITO : noSePudo("crear la cuenta", error));
+          if (!data.session) return dice("Cuenta creada. Revisa tu correo para confirmarla y luego inicia sesión.");
           onAuth({ cloudUser: data.user });
         }
-      } catch { setErr("Error de conexión. Intenta de nuevo."); }
+      } catch { dice("Error de conexión. Intenta de nuevo."); }
       return;
     }
     // MODO LOCAL: cuentas guardadas en este navegador
     if (mode === "login") {
-      const u = players.find((p) => p.email.toLowerCase() === f.email.toLowerCase() && p.pass === f.pass);
-      if (!u) { setErr("Email o contraseña incorrectos."); return; }
+      const u = players.find((p) => p.email.toLowerCase() === email.toLowerCase() && p.pass === pass);
+      if (!u) return dice(NO_COINCIDEN);
       onAuth(u);
     } else {
-      if (!f.name || !f.email || !f.pass) { setErr("Completa los campos obligatorios."); return; }
-      if (f.pass !== f.pass2) { setErr("Las contraseñas no coinciden."); return; }
-      if (players.some((p) => p.email && p.email.toLowerCase() === f.email.toLowerCase())) { setErr("Ese email ya está registrado."); return; }
-      const u = { id: "U" + Date.now(), name: f.name, last: f.last, last2: f.last2, email: f.email, birth: f.birth, pass: f.pass, communities: [], ...(f.hcp === "" ? {} : { hcp: parseInt(f.hcp) }) };
+      if (!f.name || !email || !pass) return dice("Completa los campos obligatorios.");
+      if (pass !== f.pass2) return dice("Las contraseñas no coinciden.");
+      if (players.some((p) => p.email && p.email.toLowerCase() === email.toLowerCase())) return dice(YA_TIENE);
+      const u = { id: "U" + Date.now(), name: f.name, last: f.last, last2: f.last2, email, birth: f.birth, pass, communities: [], ...(f.hcp === "" ? {} : { hcp: parseInt(f.hcp) }) };
       const next = [...players, u]; setPlayers(next); onAuth(u);
     }
   };
@@ -2417,10 +2462,12 @@ function Auth({ onAuth, players, setPlayers, verVideos = false, setVerVideos = (
   );
 
   return (
-    <div style={{ minHeight: "100%", flex: "1 0 auto", display: "grid", placeItems: "center", padding: "40px 16px",
+    <div style={{ minHeight: "100%", flex: "1 0 auto", display: "grid", justifyItems: "center", padding: "40px 16px",
       background: `radial-gradient(120% 90% at 80% -10%, ${C.green} 0%, ${C.greenDeep} 55%, #061812 100%)` }}>
-      <div style={{ width: "100%", maxWidth: 420 }}>
-        <div style={{ textAlign: "center", marginBottom: 26 }}>
+      {/* La tarjeta va al centro, y lo que sale debajo ocupa el lugar libre sin moverla. Con
+          todo centrado junto, el botón se corría y bajo el dedo quedaba otro. */}
+      <div style={{ width: "100%", maxWidth: 420, display: "flex", flexDirection: "column" }}>
+        <div style={{ textAlign: "center", marginBottom: 26, flex: "1 1 0", display: "flex", flexDirection: "column", justifyContent: "flex-end" }}>
           <div style={{ fontFamily: "'Fraunces',serif", fontWeight: 900, fontSize: 46, color: C.cream, lineHeight: 1, letterSpacing: -1 }}>
             Golf<span style={{ color: C.gold }}>Buddy</span>
           </div>
@@ -2429,7 +2476,7 @@ function Auth({ onAuth, players, setPlayers, verVideos = false, setVerVideos = (
         <Card style={{ padding: 26 }}>
           <div style={{ display: "flex", gap: 8, marginBottom: 20, background: C.creamDk, borderRadius: 12, padding: 4 }}>
             {["login", "signup"].map((m) => (
-              <button key={m} onClick={() => { setMode(m); setErr(""); setAviso(""); }} style={{
+              <button key={m} onClick={() => irA(m)} style={{
                 flex: 1, border: "none", cursor: "pointer", padding: "9px", borderRadius: 9, fontWeight: 700, fontSize: 14,
                 fontFamily: "'Spline Sans',sans-serif", background: mode === m || (m === "login" && mode === "recuperar") ? C.green : "transparent",
                 color: mode === m || (m === "login" && mode === "recuperar") ? C.cream : C.green }}>
@@ -2446,11 +2493,11 @@ function Auth({ onAuth, players, setPlayers, verVideos = false, setVerVideos = (
               </div>
               <Field label="Email*"><input style={inputStyle} type="email" value={f.email} onChange={upd("email")} placeholder="tu@correo.com" /></Field>
               {err && <div style={{ color: C.red, fontSize: 13.5, fontWeight: 600, marginBottom: 12 }}>{err}</div>}
-              {aviso && <div style={{ color: C.green, fontSize: 13.5, fontWeight: 600, marginBottom: 12, lineHeight: 1.5 }}>✉️ {aviso}</div>}
+              {aviso && <div style={{ color: C.green, fontSize: 13.5, fontWeight: 600, marginBottom: 12, lineHeight: 1.5, overflowWrap: "anywhere" }}>✉️ {aviso}</div>}
               <Btn onClick={recuperar} disabled={enviando} style={{ width: "100%", marginTop: 4 }}>
                 {enviando ? "Enviando…" : "Enviarme el enlace"}
               </Btn>
-              <button onClick={() => { setMode("login"); setErr(""); setAviso(""); }} style={{
+              <button onClick={() => irA("login")} style={{
                 width: "100%", marginTop: 14, border: "none", background: "transparent", color: C.green,
                 fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "'Spline Sans',sans-serif" }}>
                 ← Volver a iniciar sesión
@@ -2473,36 +2520,48 @@ function Auth({ onAuth, players, setPlayers, verVideos = false, setVerVideos = (
           )}
           {mode !== "recuperar" && (
           <>
-          <Field label="Email*"><input style={inputStyle} type="email" value={f.email} onChange={upd("email")} placeholder="tu@correo.com" /></Field>
+          <Field label="Email*"><input ref={casillaEmail} style={inputStyle} type="email" value={f.email} onChange={upd("email")} placeholder="tu@correo.com" /></Field>
           {mode === "signup" && (
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
               <Field label="Fecha de nacimiento"><input style={dateStyle} type="date" value={f.birth} onChange={upd("birth")} /></Field>
               <Field label="Hándicap" hint="Si eres hándicap positivo (+2), escríbelo como −2"><input style={inputStyle} type="number" step="1" value={f.hcp} onChange={upd("hcp")} placeholder="ej. 12 · +2 se escribe -2" /></Field>
             </div>
           )}
-          <Field label="Contraseña*"><input style={inputStyle} type="password" value={f.pass} onChange={upd("pass")} /></Field>
+          <Field label="Contraseña*"><input ref={casillaPass} style={inputStyle} type="password" value={f.pass} onChange={upd("pass")} /></Field>
           {mode === "signup" && <Field label="Repetir contraseña*"><input style={inputStyle} type="password" value={f.pass2} onChange={upd("pass2")} /></Field>}
           {err && <div style={{ color: C.red, fontSize: 13.5, fontWeight: 600, marginBottom: 12 }}>{err}</div>}
-          <Btn onClick={submit} style={{ width: "100%", marginTop: 4 }}>{mode === "login" ? "Entrar" : "Crear cuenta"}</Btn>
+          <Btn onClick={submit} disabled={enviando} style={{ width: "100%", marginTop: 4 }}>
+            {mode === "login" ? (enviando ? "Entrando…" : "Entrar") : enviando ? "Creando tu cuenta…" : "Crear cuenta"}
+          </Btn>
           {mode === "login" && (
             <>
-              <button onClick={() => { setMode("recuperar"); setErr(""); setAviso(""); }} style={{
+              <button onClick={() => irA("recuperar")} style={{
                 width: "100%", marginTop: 14, border: "none", background: "transparent", color: C.green,
                 fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "'Spline Sans',sans-serif" }}>
                 ¿Olvidaste tu contraseña?
               </button>
-              <div style={{ textAlign: "center", marginTop: 10, fontSize: 13, color: "#6b7a72" }}>
-                ¿Primera vez? Crea tu cuenta y arma tu comunidad.
-              </div>
+              {!camino && <div style={{ textAlign: "center", marginTop: 10, fontSize: 13, color: "#6b7a72" }}>
+                ¿Primera vez? <button onClick={() => irA("signup")} style={{ border: "none", background: "transparent", padding: "4px 0", color: C.green,
+                  fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "'Spline Sans',sans-serif", textDecoration: "underline", textUnderlineOffset: 3 }}>Crea tu cuenta</button>
+              </div>}
             </>
           )}
           </>
           )}
         </Card>
-        <button data-ver-videos onClick={() => setVerVideos(true)} style={{ display: "block", margin: "18px auto 0", border: "none", background: "transparent",
-          color: C.lime, fontWeight: 700, fontSize: 14.5, cursor: "pointer", fontFamily: "'Spline Sans',sans-serif", textDecoration: "underline", textUnderlineOffset: 3 }}>
-          ▶ ¿Primera vez? Mira cómo se usa GolfBuddy
-        </button>
+        <div style={{ flex: "1 1 0" }}>
+          {camino && (
+            <Card data-otro-camino style={{ marginTop: 12, padding: "14px 26px 16px", textAlign: "center" }}>
+              <div style={{ fontWeight: 700, fontSize: 15, color: C.green }}>{camino.titulo}</div>
+              <div style={{ fontSize: 13.5, color: "#6b7a72", lineHeight: 1.5, margin: "3px 0 11px" }}>{camino.texto}</div>
+              <Btn variant="gold" onClick={() => irA(camino.va)} style={{ width: "100%" }}>{camino.boton}</Btn>
+            </Card>
+          )}
+          <button data-ver-videos onClick={() => setVerVideos(true)} style={{ display: "block", margin: "18px auto 0", border: "none", background: "transparent",
+            color: C.lime, fontWeight: 700, fontSize: 14.5, cursor: "pointer", fontFamily: "'Spline Sans',sans-serif", textDecoration: "underline", textUnderlineOffset: 3 }}>
+            ▶ ¿Primera vez? Mira cómo se usa GolfBuddy
+          </button>
+        </div>
       </div>
     </div>
   );

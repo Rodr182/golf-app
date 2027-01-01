@@ -25,12 +25,12 @@ cd frontend && npm run build:local && npm run preview   # deja esto corriendo
 node pruebas/smoke-auditoria.mjs                        # en otra terminal
 ```
 
-`smoke-varios-celulares.mjs`, `smoke-crear-eventos.mjs`, `smoke-postulantes.mjs` y
-`smoke-recuperar.mjs` no necesitan la app levantada: compilan la suya en una carpeta
-temporal, con la dirección de una nube inventada que vive en la prueba. Eso lo hace
-`nube-de-mentira.mjs`, que no es una prueba sino lo que comparten las cuatro. Con
-`VERSION_APP=<commit>` se corren contra la app de ese commit: así se ve si una prueba
-de verdad falla con el error que vino a cuidar.
+`smoke-varios-celulares.mjs`, `smoke-crear-eventos.mjs`, `smoke-postulantes.mjs`,
+`smoke-recuperar.mjs` y `smoke-entrar.mjs` no necesitan la app levantada: compilan la
+suya en una carpeta temporal, con la dirección de una nube inventada que vive en la
+prueba. Eso lo hace `nube-de-mentira.mjs`, que no es una prueba sino lo que comparten
+las cinco. Con `VERSION_APP=<commit>` se corren contra la app de ese commit: así se ve
+si una prueba de verdad falla con el error que vino a cuidar.
 
 Las capturas van al directorio actual; con `SHOTS_DIR=/otra/ruta` van a otro lado.
 
@@ -72,6 +72,7 @@ devuelve un código de salida distinto de cero si algo se rompió.
 | `smoke-no-llego.mjs` | En el navegador, con golpes ya anotados: sacar a quien no llegó desde «Falta esto» y desde «Cambiar jugador», volver a ponerlo, y consolidar: cada uno cobra y paga exactamente lo mismo que si nunca hubiera estado. Un grupo que se queda con 2 (en 360 px): traer a uno de otro o repartirlos. El ausente era el anotador, lo saca un anotador que no organiza, alguien se retira a mitad de la ronda, entra otro en su lugar, y lo mismo en una ronda rápida y en una libre con invitados. |
 | `smoke-varios-celulares.mjs` | Cuatro celulares con la app abierta contra una nube de mentira: tres anotan sin parar mientras quien organiza saca a uno y pasa a otro de grupo. Nadie reaparece ni un instante, no se pierde un golpe de los que se tocaron en pantalla, todos ven lo mismo (también uno recién abierto) y al calmarse nadie sigue guardando. Después se consolida, se reabre para sacar a otro y se vuelve a consolidar: a todos les queda el resultado corregido. Con `VERSION_ANTERIOR=<commit>`, uno de los anotadores usa esa versión. |
 | `smoke-postulantes.mjs` | Varios celulares contra una nube de mentira que, como la de verdad, solo le acepta estos cambios a un administrador: rechazar y desbloquear se quedan como se dejaron en todos los celulares y en la nube (antes se deshacían solos a los pocos segundos), el rechazado puede volver a postular, aceptar o sacar desde un celular atrasado no revive a nadie, y dos que postulan mientras se guardan reglas quedan los dos. Si otro guarda encima su lista vieja, o si no había señal, el celular del administrador lo repone solo; y al final nadie sigue guardando. |
+| `smoke-entrar.mjs` | Entrar y crear la cuenta, con un servidor de cuentas de mentira: quien todavía no tiene cuenta llega a crearla desde «incorrectos» y desde «¿No te llega?»; quien ya tiene no crea otra, y a los dos se les dice lo mismo (no se puede averiguar quién tiene). Sin señal, con muchos intentos, con las casillas en blanco o el email sin el «.com», dice eso y no que la contraseña está mal. La contraseña que el teléfono rellena solo también sirve. Con la señal lenta: un solo pedido por más que se toque, una respuesta tardía no aparece en otra pantalla, y un pedido colgado deja de esperar. Y después del aviso, donde estaba el dedo no queda otro botón. |
 | `smoke-recuperar.mjs` | Recuperar la contraseña con el enlace del correo, con un servidor de cuentas de mentira (no sale ningún correo): con la app cerrada, ya abierta, guardando algo, sin haber entrado, o en otra ventana. Un enlace usado o vencido dice por qué y deja pedir otro. Escribir la misma contraseña de antes no es un error. Si el correo no salió, lo dice en vez de darlo por enviado. Y una versión nueva de la app no se lleva la pantalla mientras se elige la contraseña. |
 | `smoke-crear-eventos.mjs` | Que cualquier miembro pueda crear eventos (aunque la comunidad tuviera guardado el «no» de cuando venía cerrado) y que el administrador lo pueda dejar solo a los administradores. Que no haya dos iguales, el mismo día en la misma cancha: con el que existe abierto o cerrado, sin contar rondas rápidas, eliminados ni otras comunidades; en otra cancha avisa y pregunta. Con dos celulares: uno lo acaba de crear y el otro todavía no lo ve, los dos tocan a la vez (quedan dos y se avisa), con la nube lenta y sin señal. Y que a las 8 de la noche en Lima el evento nazca con la fecha de hoy. |
 | `smoke-organizador.mjs` | Un miembro que no es administrador organiza una fecha de principio a fin. Si la comunidad lo deja solo a sus administradores no puede crearla; si no, la crea, inscribe, cierra la inscripción **armando los grupos al azar** (10 → 4+3+3, todos con anotador y hándicap), designa anotadores y consolida. Al consolidar sortea quién no cuenta en Grupos vs. Grupos: queda guardado, no se puede volver a sortear y los resultados dicen «sin X (sorteo)». Otro miembro solo se inscribe y mira. Reabrir y la auditoría siguen siendo del administrador. Y esa misma fecha no se puede crear otra vez. |
