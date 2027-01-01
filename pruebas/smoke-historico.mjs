@@ -51,7 +51,8 @@ await page.click('button:has-text("Crear comunidad")');
 await page.waitForTimeout(400);
 const yo = await ls("gb_me_v1");
 const kfb = (await ls("gb_comm_v2"))[0].id;
-const HIST = { "2026": { fechas: 3, desde: "2026-01-10", hasta: "2026-02-21", jugadores: { [yo]: { money: 30, fechas: 3 } } } };
+const ANIO = String(new Date().getFullYear());   // la comunidad abre en la temporada en curso
+const HIST = { [ANIO]: { fechas: 3, desde: `${ANIO}-01-10`, hasta: `${ANIO}-02-21`, jugadores: { [yo]: { money: 30, fechas: 3 } } } };
 
 console.log("=== 1. EL HISTÓRICO EN SU FILA PRIVADA SE VE IGUAL QUE SIEMPRE ===");
 await page.evaluate(([k, h]) => localStorage.setItem(`gb_historico_v1:${k}`, JSON.stringify([{ communityId: k, historico: h }])), [kfb, HIST]);
@@ -67,7 +68,7 @@ await tocarComunidad();
   const cs = await ls("gb_comm_v2");
   T("la comunidad sí se guardó (el cambio está)", cs[0].pro === true);
   T("pero sin la plata de antes de la app", !(await compartidoTienePlata()));
-  T("y la fila privada sigue intacta", (await ls(`gb_historico_v1:${kfb}`))[0].historico["2026"].jugadores[yo].money === 30);
+  T("y la fila privada sigue intacta", (await ls(`gb_historico_v1:${kfb}`))[0].historico[ANIO].jugadores[yo].money === 30);
 }
 T("el money list sigue sumándola", /\+S\/\.30\.00/.test(await moneyListDeKFB()));
 

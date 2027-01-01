@@ -57,7 +57,8 @@ const comms = await ls("gb_comm_v2");
 const kfb = comms.find((c) => c.name === "Korn Ferry Boys").id;
 const otra = comms.find((c) => c.name === "Los Otros").id;
 
-// ---- Las fechas, como estarían guardadas ----
+// ---- Las fechas, como estarían guardadas: de este año y una del pasado ----
+const anioActual = String(new Date().getFullYear()), anioPasado = String(anioActual - 1);
 const tarjeta = (base) => Array.from({ length: 18 }, (_, h) => String(base + (h % 3 === 0 ? 1 : 0)));
 const fecha = (id, cid, date, rows, extra = {}) => ({
   id, communityId: cid, courseId: "losinkas", date, eventName: "Fecha " + id, _rev: 1,
@@ -67,20 +68,21 @@ const fecha = (id, cid, date, rows, extra = {}) => ({
   ...extra,
 });
 const medal = (neto, tokens) => [{ medal: true, total: tokens, meta: { netTotal: neto } }];
-await page.evaluate(([kfb, otra, rondasKfb, rondasOtra, libre]) => {
+await page.evaluate(([kfb, otra, rondasKfb, rondasOtra, libre, anio]) => {
   localStorage.setItem(`gb_rounds_v2:${kfb}`, JSON.stringify(rondasKfb));
   localStorage.setItem(`gb_rounds_v2:${otra}`, JSON.stringify(rondasOtra));
   localStorage.setItem(`gb_rounds_v2:libre:l1`, JSON.stringify([libre]));
-  // Lo jugado en 2026 antes de usar la app, en la fila privada de la comunidad
+  // Lo jugado este año antes de usar la app, en la fila privada de la comunidad
   const k = JSON.parse(localStorage.getItem("gb_comm_v2")).find((c) => c.id === kfb);
   localStorage.setItem(`gb_historico_v1:${kfb}`, JSON.stringify([{ communityId: kfb,
-    historico: { "2026": { fechas: 3, jugadores: { [k.admin]: { money: 30, fechas: 3 }, ana: { money: -5, fechas: 2 } } } } }]));
+    historico: { [anio]: { fechas: 3, jugadores: { [k.admin]: { money: 30, fechas: 3 }, ana: { money: -5, fechas: 2 } } } } }]));
 }, [kfb, otra,
-  [fecha("k1", kfb, "2026-03-07", [[yo, "Rodrigo Horna", 40], ["ana", "Ana", -10], ["luis", "Luis", -30]]),
-   fecha("k2", kfb, "2026-05-02", [[yo, "Rodrigo Horna", -15, medal(70, 6)], ["ana", "Ana", 25, medal(72, -3)], ["luis", "Luis", -10, medal(75, -3)]]),
-   fecha("k3", kfb, "2025-11-08", [[yo, "Rodrigo Horna", 100], ["ana", "Ana", -100]])],
-  [fecha("o1", otra, "2026-04-04", [[yo, "Rodrigo Horna", -60], ["pepe", "Pepe", 60]])],
-  fecha("l1", "libre", "2026-06-01", [[yo, "Rodrigo Horna", 12], ["inv", "Invitado", -12]]),
+  [fecha("k1", kfb, `${anioActual}-03-07`, [[yo, "Rodrigo Horna", 40], ["ana", "Ana", -10], ["luis", "Luis", -30]]),
+   fecha("k2", kfb, `${anioActual}-05-02`, [[yo, "Rodrigo Horna", -15, medal(70, 6)], ["ana", "Ana", 25, medal(72, -3)], ["luis", "Luis", -10, medal(75, -3)]]),
+   fecha("k3", kfb, `${anioPasado}-11-08`, [[yo, "Rodrigo Horna", 100], ["ana", "Ana", -100]])],
+  [fecha("o1", otra, `${anioActual}-04-04`, [[yo, "Rodrigo Horna", -60], ["pepe", "Pepe", 60]])],
+  fecha("l1", "libre", `${anioActual}-06-01`, [[yo, "Rodrigo Horna", 12], ["inv", "Invitado", -12]]),
+  anioActual,
 ]);
 await page.reload({ waitUntil: "networkidle" });
 await page.waitForTimeout(600);
@@ -96,25 +98,24 @@ console.log("=== 1. EL PERFIL EN DOS BLOQUES ===");
 await page.screenshot({ path: `${shots}/perfil-1-plata.png` });
 
 console.log("\n=== 2. MI PLATA: ENTRA EN MI COMUNIDAD PRINCIPAL Y EL AÑO ACTUAL ===");
-const anioActual = String(new Date().getFullYear());
 {
   T("elige sola la comunidad donde más jugué", (await elegida("Korn Ferry Boys")) === 1);
   T(`y la temporada actual (${anioActual})`, (await elegida(anioActual)) === 1);
   const p = await bloquePlata();
-  T("balance de KFB 2026: 40 − 15 en la app + 30 de antes", /\+S\/\.55\.00/.test(p), (p.match(/BALANCE[^\n]*\n[^\n]*/i) || [""])[0].replace(/\n/g, " "));
-  // KFB 2026: yo 55 · Ana −10 + 25 − 5 de antes = 10 · Luis −40
+  T("balance de KFB este año: 40 − 15 en la app + 30 de antes", /\+S\/\.55\.00/.test(p), (p.match(/BALANCE[^\n]*\n[^\n]*/i) || [""])[0].replace(/\n/g, " "));
+  // KFB este año: yo 55 · Ana −10 + 25 − 5 de antes = 10 · Luis −40
   T("mi puesto en el money list: 1º de 3", /MONEY LIST\n1º de 3/.test(p));
   T("5 fechas, contando las de antes de la app", /FECHAS\n5/i.test(p));
   T("avisa qué parte es de antes de la app", /Incluye \+S\/\.30\.00 de 3 fechas jugadas antes/.test(p));
   T("el Medal de esta comunidad", /Medal/.test(p) && /🏆 Ganado/.test(p));
-  T("y la lista de mis fechas de 2026, sin la de 2025", /Fecha k1/.test(p) && /Fecha k2/.test(p) && !/Fecha k3/.test(p));
+  T("y la lista de mis fechas de este año, sin la del pasado", /Fecha k1/.test(p) && /Fecha k2/.test(p) && !/Fecha k3/.test(p));
 }
 
 console.log("\n=== 3. CAMBIAR DE TEMPORADA ===");
-await pildora("2025");
+await pildora(anioPasado);
 {
   const p = await bloquePlata();
-  T("2025 muestra solo lo de 2025", /\+S\/\.100\.00/.test(p) && !/\+S\/\.55\.00/.test(p));
+  T("el año pasado muestra solo lo del año pasado", /\+S\/\.100\.00/.test(p) && !/\+S\/\.55\.00/.test(p));
   T("con su fecha", /Fecha k3/.test(p) && !/Fecha k1/.test(p));
   T("sin Medal, porque ese año no se jugó", !/Medales? ganado/.test(p));
 }
@@ -123,7 +124,7 @@ console.log("\n=== 4. CAMBIAR DE COMUNIDAD ===");
 await pildora("Los Otros");
 {
   const p = await bloquePlata();
-  T("Los Otros no tiene 2025: salta solo a su temporada", (await elegida(anioActual)) === 1);
+  T("Los Otros no jugó el año pasado: salta solo a su temporada", (await elegida(anioActual)) === 1);
   T("y muestra solo lo suyo", /−S\/\.60\.00/.test(p) && !/\+S\/\.55\.00/.test(p) && !/\+S\/\.100\.00/.test(p));
   T("con su propio puesto: 2º de 2", /MONEY LIST\n2º de 2/.test(p));
 }
@@ -152,12 +153,12 @@ await page.locator("text=Mi juego").first().scrollIntoViewIfNeeded();
   T("con las estadísticas de juego", /Estadísticas de juego/.test(j) && /hoyos jugados/.test(j));
 }
 await page.screenshot({ path: `${shots}/perfil-3-juego.png` });
-// El selector de "Mi juego" es el segundo "2025" de la pantalla
-await page.locator('button[aria-pressed]:text-is("2025")').last().click();
+// El selector de "Mi juego" es el segundo "año pasado" de la pantalla
+await page.locator(`button[aria-pressed]:text-is("${anioPasado}")`).last().click();
 await page.waitForTimeout(250);
 {
   const j = await bloqueJuego();
-  T("en 2025 cuenta solo la fecha de ese año", /\b1 ronda jugada en 2025/.test(j), (j.match(/\d+ rondas? jugadas?[^\n]*/) || [""])[0]);
+  T("en el año pasado cuenta solo la fecha de ese año", new RegExp(`\\b1 ronda jugada en ${anioPasado}`).test(j), (j.match(/\d+ rondas? jugadas?[^\n]*/) || [""])[0]);
   T("y el año del juego no movió la plata (sigue en Rondas libres)", (await elegida("🕊️ Rondas libres")) === 1 && /\+S\/\.12\.00/.test(await bloquePlata()));
 }
 
@@ -169,7 +170,7 @@ await page.locator('button:has-text("Money List")').first().click();
 await page.waitForTimeout(400);
 {
   const txt = await page.locator("body").innerText();
-  T("el money list de KFB 2026 dice +S/.55.00, igual que el perfil", /\+S\/\.55\.00/.test(txt));
+  T("el money list de KFB de este año dice +S/.55.00, igual que el perfil", /\+S\/\.55\.00/.test(txt));
 }
 
 console.log("\nerrores JS:", errors.length, errors.slice(0, 3));

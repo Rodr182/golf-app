@@ -29,7 +29,7 @@ function fecha({ reglas = {}, recorrido, starts = [1, 1, 1] } = {}) {
   const teams = [[0, 1, 6, 3], [2, 4, 5], [7, 8, 9]].map((ids, k) => ({ id: k + 1, start: starts[k], loanPlayerId: null, dropPlayerId: null,
     players: ids.map((i) => ({ id: JUG[i].id, name: `${JUG[i].name} ${JUG[i].last}`, hcp: JUG[i].hcp, gross: gross(i) })),
     pairs: ids.length === 4 ? [["u1", "u2"], ["u7", "u4"]] : [], ...(ids.length === 4 ? { fueraGvG: ["u7"] } : {}) }));
-  const ev = { id: "ev1", courseId: "losinkas", communityId: "c1", date: "2026-12-27", teams, eventName: "Domingo Birdies", createdBy: "u2", ...(recorrido ? { recorrido } : {}) };
+  const ev = { id: "ev1", courseId: "losinkas", communityId: "c1", date: `${new Date().getFullYear()}-01-01`, teams, eventName: "Domingo Birdies", createdBy: "u2", ...(recorrido ? { recorrido } : {}) };
   return { ...ev, guests: [], correcciones: 0, _rev: 1, results: computeEvent(JSON.parse(JSON.stringify(ev)), course, reglasParaCalcular({ ...COM, ...reglas }, "losinkas")) };
 }
 
