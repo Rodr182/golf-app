@@ -1,7 +1,8 @@
 // El mensaje de «📲 Compartir los grupos»: lo que llega al chat cuando los grupos ya
 // están confirmados. Se compara el texto entero y después los casos que se prestan a
-// errores: invitados, alguien que se llama igual, un grupo sin quién anote, una vuelta
-// dos veces, reglas propias, un solo grupo, una ronda libre. Con el código de la app.
+// errores: invitados, alguien que se llama igual, un grupo sin quién anote, las parejas (con
+// sorteo, sin él o con uno que ya no vale), una vuelta dos veces, reglas propias, un solo
+// grupo, una ronda libre. Con el código de la app.
 import { readFileSync } from "node:fs";
 const src = readFileSync(new URL("../frontend/src/App.jsx", import.meta.url), "utf8");
 const funcion = (inicio) => { const i = src.indexOf(inicio); return src.slice(i, src.indexOf("\n}\n", i) + 3); };
@@ -9,10 +10,11 @@ const linea = (inicio) => { const i = src.indexOf(inicio); return src.slice(i, s
 const codigo = [
   src.slice(src.indexOf("const rnd = (x) =>"), src.indexOf("function SimpleResults")),
   linea("const nombreYApellido ="), funcion("function resolveName("), linea("const conGente = (ev)"),
+  linea("const autoPairsIds ="), linea("const ordenDeParejas ="), linea("const groupOrder ="),
   linea("const DIAS_SEMANA ="), funcion("function gruposShareText("),
 ].join("\n");
-const { gruposShareText, canchaDeLaFecha, resolveName, reglasDeForm, formDeReglas, fechaCorta } =
-  new Function(`${codigo}; return { gruposShareText, canchaDeLaFecha, resolveName, reglasDeForm, formDeReglas, fechaCorta };`)();
+const { gruposShareText, canchaDeLaFecha, resolveName, reglasDeForm, formDeReglas, fechaCorta, autoPairsIds, groupOrder } =
+  new Function(`${codigo}; return { gruposShareText, canchaDeLaFecha, resolveName, reglasDeForm, formDeReglas, fechaCorta, autoPairsIds, groupOrder };`)();
 
 let fallos = 0;
 const check = (n, ok, d = "") => { if (!ok) fallos++; console.log(`${ok ? "✓" : "✗ FALLA"}  ${n}${d ? " — " + d : ""}`); };
@@ -98,7 +100,51 @@ console.log("\n=== 4. QUIÉN ANOTA ===");
   check("si anota alguien que no juega en ese grupo, lo dice igual, sin contarlo entre los jugadores", /• Primo de Ana 🎟️\n✍️ Anota Beto Salas/.test(fuera) && !/• Beto/.test(fuera));
 }
 
-console.log("\n=== 5. HOYOS, REGLAS, UN SOLO GRUPO Y RONDA LIBRE ===");
+console.log("\n=== 5. LAS PAREJAS ===");
+{
+  const [g1, g2] = FECHA.groups, con = (g, drawnOrder, drawnMode = "sorteo") => ({ ...g, drawnOrder, drawnMode });
+  const s1 = con(g1, ["u4", "u2", "eg1", "u3"]), s2 = con(g2, ["u7", "u1", "u5", "u6"], "manual");
+  const esperado = `⛳ *Los Birdies* — grupos confirmados:
+*Sábado Birdies*
+📅 Sábado ${fechaCorta("2027-01-02")} · Golf Los Inkas
+
+*Grupo 1* · salida hoyo 1
+• Dante Muñoz & Beto Salas
+   vs
+• Primo de Ana 🎟️ & Carlos Vera
+✍️ Anota Beto Salas
+
+*Grupo 2* · salida hoyo 10
+• Gino Mora & Ana Ríos
+   vs
+• Eva Paz & Fabio Lira
+✍️ Anota Ana Ríos
+
+🎟️ = invitado
+Síguelo en vivo en la app: ${ENLACE}`;
+  const m = mensaje({ groups: [s1, s2] });
+  check("sorteadas en un grupo y elegidas en el otro: salen las dos, palabra por palabra", m === esperado, m === esperado ? "" : "\n" + m);
+  const enElMensaje = m.split("\n").filter((l) => l.startsWith("• ")).map((l) => l.slice(2).replace(" 🎟️", "").split(" & "));
+  const enLosResultados = [s1, s2].flatMap((g) => autoPairsIds(groupOrder(g))).map((par) => par.map((id) => resolveName(id, [...JUG, PRIMO])));
+  check("son las mismas parejas con las que se sacan los resultados", JSON.stringify(enElMensaje) === JSON.stringify(enLosResultados), JSON.stringify(enLosResultados));
+  const falta = mensaje({ groups: [s1, g2] });
+  check("si a un grupo le falta el sorteo, sale su lista y lo dice", /hoyo 10\n• Ana Ríos\n• Eva Paz\n• Fabio Lira\n• Gino Mora\n🎲 Parejas por definir\n✍️/.test(falta) && veces(falta, "por definir") === 1 && veces(falta, "   vs\n") === 1);
+  check("si todavía no se sorteó ninguno, no se habla de parejas", !/vs|Pareja|pareja|&/.test(mensaje()));
+  const cinco = mensaje({ groups: [con(grupo(1, ["u1", "u2", "u3", "u4", "u5"], 1, "u1"), ["u3", "u5", "u1", "u4", "u2"])] });
+  check("en un grupo de 5, la pareja fija y los tres que rotan", /hoyo 1\n• Carlos Vera & Eva Paz \(pareja fija\)\n   vs\n• Ana Ríos, Dante Muñoz, Beto Salas \(rotan\)\n✍️/.test(cinco), "\n" + cinco.split("\n").slice(4, 8).join("\n"));
+  // Una ronda rápida guarda el orden de todos los grupos, también el de los que no llevan parejas.
+  const tres = mensaje({ groups: [s1, con(grupo(2, ["u1", "u5", "u6"], 10, "u1"), ["u6", "u1", "u5"], "manual")] });
+  check("un grupo de 3 juega sin parejas: sale su lista, sin decir que faltan", /hoyo 10\n• Ana Ríos\n• Eva Paz\n• Fabio Lira\n✍️/.test(tres) && !/por definir/.test(tres));
+  const dos = mensaje({ groups: [s1, con(grupo(2, ["u1", "u5"], 10, "u1"), ["u5", "u1"], "manual")] });
+  check("y uno de 2 tampoco", /hoyo 10\n• Ana Ríos\n• Eva Paz\n✍️/.test(dos) && !/por definir/.test(dos));
+  // Si cambió quiénes juegan, el sorteo de antes no vale: no puede salir alguien que ya no está.
+  const otro = mensaje({ groups: [con(g1, ["u4", "u2", "eg1", "u1"]), s2] }), demas = mensaje({ groups: [con(g1, ["u4", "u2", "eg1", "u3", "u1"]), s2] });
+  check("un sorteo hecho con otros jugadores no se usa", [otro, demas].every((t) => /hoyo 1\n• Beto Salas\n• Carlos Vera\n• Dante Muñoz\n• Primo de Ana 🎟️\n🎲 Parejas por definir\n/.test(t)));
+  const jaimes = [...JUG.slice(0, 5), { id: "u6", name: "Jaime", last: "Soto", last2: "Lara", hcp: 9 }, { id: "u7", name: "Jaime", last: "Soto", last2: "Vidal", hcp: 9 }];
+  check("dos que se llaman igual se distinguen también en su pareja", /• Jaime Soto Vidal & Ana Ríos\n   vs\n• Eva Paz & Jaime Soto Lara\n/.test(mensaje({ groups: [s1, s2] }, { players: jaimes })));
+}
+
+console.log("\n=== 6. HOYOS, REGLAS, UN SOLO GRUPO Y RONDA LIBRE ===");
 {
   const ida = mensaje({ recorrido: "ida" }), vuelta = mensaje({ recorrido: "vuelta" });
   check("del 1 al 9 dos veces: todos salen por el 1, aunque un grupo tuviera guardado el 10", veces(ida, "salida hoyo 1\n") === 2 && /Golf Los Inkas \(del 1 al 9, dos veces\)/.test(ida));
@@ -114,12 +160,16 @@ console.log("\n=== 5. HOYOS, REGLAS, UN SOLO GRUPO Y RONDA LIBRE ===");
   check("sin cancha conocida no queda un separador suelto", /^📅 Sábado [^·]*$/m.test(gruposShareText(FECHA, { community: BIRDIES, course: undefined, players: JUG, anotador: () => "", enlace: ENLACE })));
 }
 
-console.log("\n=== 6. UNA FECHA GRANDE ===");
+console.log("\n=== 7. UNA FECHA GRANDE ===");
 {
   const muchos = Array.from({ length: 48 }, (_, i) => ({ id: `m${i}`, name: `Maximiliano${i}`, last: "Fernández-Villavicencio", last2: "" }));
-  const m = mensaje({ guests: [], groups: Array.from({ length: 12 }, (_, i) => grupo(i + 1, muchos.slice(i * 4, i * 4 + 4).map((p) => p.id), i % 2 ? 10 : 1, `m${i * 4}`)) }, { players: muchos });
+  const grupos = Array.from({ length: 12 }, (_, i) => grupo(i + 1, muchos.slice(i * 4, i * 4 + 4).map((p) => p.id), i % 2 ? 10 : 1, `m${i * 4}`));
+  const m = mensaje({ guests: [], groups: grupos }, { players: muchos });
   check("con 12 grupos de 4 y nombres largos salen los 48", veces(m, "•") === 48 && veces(m, "✍️") === 12);
-  check("y el enlace que abre WhatsApp no se hace demasiado largo", encodeURIComponent(m).length < 8000, `${encodeURIComponent(m).length} caracteres`);
+  const p = mensaje({ guests: [], groups: grupos.map((g) => ({ ...g, drawnOrder: [...g.playerIds].reverse(), drawnMode: "sorteo" })) }, { players: muchos });
+  const enLista = p.split("\n").filter((l) => l.startsWith("•")).join("\n");
+  check("con las parejas también, cada uno una sola vez", veces(p, "•") === 24 && muchos.every((j) => veces(enLista, `${j.name} `) === 1));
+  check("y el enlace que abre WhatsApp no se hace demasiado largo", [m, p].every((t) => encodeURIComponent(t).length < 8000), [m, p].map((t) => encodeURIComponent(t).length).join(" y ") + " caracteres");
 }
 
 console.log(`\nRESULTADO: ${fallos === 0 ? "todo correcto" : fallos + " fallo(s)"}`);

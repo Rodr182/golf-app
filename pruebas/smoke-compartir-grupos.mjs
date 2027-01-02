@@ -1,7 +1,8 @@
 // «📲 Compartir los grupos», en un celular. Al confirmar los grupos el botón tiene que
 // quedar a la vista, sin buscarlo, y abrir WhatsApp con el mensaje ya escrito. Lo puede
 // mandar cualquiera que vea la fecha, y si después cambia un jugador, la salida o quién
-// anota, el mensaje sale corregido. También: una fecha con golpes, un solo grupo, rondas
+// anota, el mensaje sale corregido. Con las parejas sorteadas (al armar o después) salen las
+// mismas que se ven en la pantalla. También: una fecha con golpes, un solo grupo, rondas
 // rápidas y libres, una vuelta dos veces y una fecha cerrada. Todo con jugadores inventados;
 // WhatsApp no se abre: se guarda lo que se iba a mandar.
 import { chromium } from "playwright";
@@ -73,6 +74,11 @@ async function abrir(ev, { quien = "u2", desde = "Comunidades", ancho = 390, alt
     x.destino = abiertas.length === 1 ? { base: abiertas[0][0].split("?text=")[0], donde: abiertas[0][1] } : null;
     return abiertas.length === 1 ? decodeURIComponent(abiertas[0][0].split("?text=")[1]) : `(se abrieron ${abiertas.length})`;
   };
+  /* Lo que dice la pantalla de cada grupo («🎲 Beto & Carlos vs Dante & Primo de Ana») y lo que
+     dice el mensaje («• Beto Salas & Carlos Vera / vs / • …»), como listas de cuatro nombres. */
+  x.parejasEnPantalla = async () => (await x.texto()).split("\n").filter((l) => /^(🎲|✍️) .+ & .+ vs .+ & .+$/.test(l.trim())).map((l) => l.trim().replace(/^\S+ /, "").split(/ & | vs /));
+  x.parejasEnMensaje = (m) => [...m.matchAll(/^• (.+) & (.+)\n   vs\n• (.+) & (.+)$/gm)].map((r) => r.slice(1).map((n) => n.replace(" 🎟️", "")));
+  x.sortear = async () => { const b = page.locator('button:text-is("🎲 Sortear")').first(); await b.click(); await page.waitForSelector("text=Sorteando…"); await page.waitForSelector("text=Sorteando…", { state: "detached" }); await x.pausa(80); };
   x.tarjeta = (gid) => page.locator(`div:has(> div > div > div:text-matches("^Grupo ${gid} · salida"))`).last();
   await page.goto(BASE);
   await page.evaluate(([jug, e, yo]) => {
@@ -133,6 +139,50 @@ const casos = {
     await x.confirmar();
     T("y al confirmar otra vez vuelve a quedar a la vista", await x.aLaVista());
     T("con los grupos de ahora", (await x.compartir()) === m);
+    return x;
+  },
+
+  async "Sortear las parejas al armar los grupos, confirmar y compartir"() {
+    const x = await abrir(evento({ status: "grupos" })), { page, T } = x;
+    T("La pantalla dice que se pueden sortear ya", /las parejas se pueden sortear ya o en el tee/.test(await x.texto()));
+    await x.sortear(); await x.sortear();
+    const sorteo = await x.parejasEnPantalla();
+    await x.confirmar();
+    const m = await x.compartir(), enviadas = x.parejasEnMensaje(m);
+    const iguales = (a, b) => a.length === 2 && b.length === 2 && a.every((g, i) => g.every((n, j) => b[i][j] === n || b[i][j].startsWith(n + " ")));
+    T("El mensaje lleva las parejas que salieron en el sorteo, las de los dos grupos", iguales(sorteo, enviadas), `${JSON.stringify(sorteo)} → ${JSON.stringify(enviadas)}`);
+    T("y siguen siendo las de la pantalla después de confirmar", iguales(await x.parejasEnPantalla(), enviadas));
+    T("el resto del mensaje es el de siempre", m.split("\n").filter((l) => !/^(• |   vs)/.test(l)).join("\n") === MENSAJE.split("\n").filter((l) => !/^• /.test(l)).join("\n"));
+    T("El botón sigue entero a la vista, y avisa que las parejas también van", await x.aLaVista() && /Si las parejas ya están, también van/.test(await x.caja()));
+    await x.foto("5-con-parejas", true);
+    // Con la fecha ya confirmada, el grupo 1 las cambia a mano.
+    const uno = x.tarjeta(1);
+    await uno.locator('button:has-text("✍️ cambiar")').click(); await x.pausa();
+    await uno.locator('button:text-is("Beto")').click(); await uno.locator('button:text-is("Dante")').click(); await x.pausa();
+    const otra = await x.compartir();
+    T("Si las cambian a mano, sale lo nuevo", /hoyo 1\n• Beto Salas & Dante Muñoz\n   vs\n• Carlos Vera & Primo de Ana 🎟️\n✍️/.test(otra) && JSON.stringify(x.parejasEnMensaje(otra)[1]) === JSON.stringify(enviadas[1]), "\n" + otra.split("\n").slice(4, 9).join("\n"));
+    // Y después entra otro jugador: las parejas de ese grupo ya no valen.
+    await uno.locator('button:has-text("Cambiar jugador")').click(); await x.pausa();
+    await page.locator("[data-sale]").selectOption({ label: "Dante Muñoz" });
+    await page.locator("[data-quien-entra]").selectOption({ label: "Hugo Nieto" }); await x.pausa();
+    await page.locator('[data-cambio] button:has-text("Confirmar cambio")').click(); await x.pausa(300);
+    const cambio = await x.compartir();
+    T("Si entra otro, ese grupo queda con las parejas por definir y el otro conserva las suyas", /• Hugo Nieto\n/.test(cambio) && !/Dante/.test(cambio) && (cambio.match(/🎲 Parejas por definir/g) || []).length === 1 && JSON.stringify(x.parejasEnMensaje(cambio)) === JSON.stringify([enviadas[1]]), "\n" + cambio.split("\n").slice(4, 11).join("\n"));
+    await x.sortear();
+    T("y al sortear de nuevo vuelven a salir las de los dos", iguales(await x.parejasEnPantalla(), x.parejasEnMensaje(await x.compartir())));
+    return x;
+  },
+
+  async "Parejas ya sorteadas: las ve igual quien entra desde otro celular"() {
+    const sorteados = [{ ...DOS[0], drawnOrder: ["u4", "u2", "eg1", "u3"], drawnMode: "sorteo" }, { ...DOS[1], drawnOrder: ["u7", "u1", "u5", "u6"], drawnMode: "manual" }];
+    const x = await abrir(evento({ groups: sorteados }), { quien: "u5", desde: "Ronda" }), { T } = x;
+    T("Eva no organiza y manda las mismas parejas", JSON.stringify(x.parejasEnMensaje(await x.compartir())) === JSON.stringify([["Dante Muñoz", "Beto Salas", "Primo de Ana", "Carlos Vera"], ["Gino Mora", "Ana Ríos", "Eva Paz", "Fabio Lira"]]));
+    const cinco = await abrir(evento({ registered: JUG.map((j) => j.id), guests: [], groups: [
+      { ...grupo(1, ["u1", "u2", "u3", "u4", "u5"], 1, "u2"), drawnOrder: ["u3", "u5", "u1", "u4", "u2"], drawnMode: "sorteo" }, grupo(2, ["u6", "u7", "u8"], 10, "u6")] }));
+    const m = await cinco.compartir();
+    T("En un grupo de 5, la pareja fija y los que rotan, como en la pantalla", /Pareja fija: Carlos & Eva · rotan: Ana, Dante, Beto/.test(await cinco.texto()) && /• Carlos Vera & Eva Paz \(pareja fija\)\n   vs\n• Ana Ríos, Dante Muñoz, Beto Salas \(rotan\)\n/.test(m), "\n" + m.split("\n").slice(4, 9).join("\n"));
+    T("y el de 3, su lista", /hoyo 10\n• Fabio Lira\n• Gino Mora\n• Hugo Nieto\n✍️/.test(m) && !/por definir/.test(m));
+    x.errores.push(...cinco.errores);
     return x;
   },
 

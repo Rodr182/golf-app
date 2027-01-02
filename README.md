@@ -547,9 +547,9 @@ grupos**, encima de la lista. Abre WhatsApp con el mensaje ya escrito:
 📅 Sábado 2 Ene · Golf Los Inkas
 
 *Grupo 1* · salida hoyo 1
-• Beto Salas
-• Carlos Vera
-• Primo de Ana 🎟️
+• Beto Salas & Carlos Vera
+   vs
+• Dante Muñoz & Primo de Ana 🎟️
 ✍️ Anota Beto Salas
 
 *Grupo 2* · salida hoyo 10
@@ -565,6 +565,12 @@ hándicaps: el de hoy se confirma recién al anotar.
 
 - Lo ve **cualquiera que entre a la fecha**, no solo quien la organiza, y desde
   las dos puertas: Comunidad → Eventos e Iniciar Ronda.
+- **Las parejas** van si ya están, sorteadas o elegidas, al armar los grupos o
+  después: son las mismas que se ven en la pantalla y con las que se sacan los
+  resultados. En un grupo de 5 salen la pareja fija y los tres que rotan. Si
+  todavía no hay parejas sale la lista de jugadores; si falta solo la de algún
+  grupo, ahí dice «🎲 Parejas por definir». Al sortearlas después, se comparte
+  otra vez.
 - Se arma con los grupos **de ese momento**. Si alguien no llegó, cambia de
   grupo, de salida o de anotador, se comparte otra vez y sale corregido; la app
   no manda nada sola.

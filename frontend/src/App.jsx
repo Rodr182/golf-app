@@ -673,9 +673,9 @@ function ShareRoundBtn({ round, communityName, courseName, currency, style }) {
 }
 /* ---- COMPARTIR LOS GRUPOS POR WHATSAPP ----
    Con los grupos ya confirmados, para avisar antes de jugar: quién juega con quién, por qué
-   hoyo sale cada grupo y quién anota. Se arma con los grupos de ese momento: si alguien
-   cambia, se manda otra vez y sale corregido. No lleva hándicaps a propósito: el de hoy se
-   confirma recién al anotar. */
+   hoyo sale cada grupo y quién anota. Si las parejas ya están, van las mismas que se ven en
+   la pantalla. Se arma con los grupos de ese momento: si alguien cambia, se manda otra vez y
+   sale corregido. No lleva hándicaps a propósito: el de hoy se confirma recién al anotar. */
 const DIAS_SEMANA = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
 function gruposShareText(event, { community, course, players, anotador, enlace }) {
   const grupos = conGente(event), invitados = new Set((event.guests || []).map((g) => g.id));
@@ -685,9 +685,18 @@ function gruposShareText(event, { community, course, players, anotador, enlace }
   if (community.id !== "libre") L.push(`*${event.name}*`);   // una ronda libre ya lleva su nombre arriba
   L.push(`📅 ${dia ? dia + " " : ""}${fechaCorta(event.date)}${course ? " · " + course.name : ""}${esPorVuelta(event.recorrido) ? ` (${RECORRIDOS[event.recorrido].corto.toLowerCase()})` : ""}`);
   if (event.reglasPropias) L.push(`⚙️ Reglas solo de este evento: ${textoReglas(event.reglasPropias, event.courseId, community.currency)}`);
+  const nombre = (id) => `${resolveName(id, players)}${invitados.has(id) ? " 🎟️" : ""}`;
+  const llevaParejas = (g) => g.playerIds.length > 3, hayParejas = grupos.some((g) => llevaParejas(g) && ordenDeParejas(g));
   grupos.forEach((g) => {
     L.push("", `*Grupo ${g.id}* · salida hoyo ${nroHoyo(course, (salidaFija(event.recorrido) ?? g.start) - 1)}`);
-    g.playerIds.forEach((id) => L.push(`• ${resolveName(id, players)}${invitados.has(id) ? " 🎟️" : ""}`));
+    const orden = llevaParejas(g) && ordenDeParejas(g);
+    if (orden) {
+      const [a, b, ...otros] = orden.map(nombre), rotan = otros.length > 2;   // con 5, los otros 3 se turnan
+      L.push(`• ${a} & ${b}${rotan ? " (pareja fija)" : ""}`, "   vs", `• ${rotan ? `${otros.join(", ")} (rotan)` : otros.join(" & ")}`);
+    } else {
+      g.playerIds.forEach((id) => L.push(`• ${nombre(id)}`));
+      if (hayParejas && llevaParejas(g)) L.push("🎲 Parejas por definir");   // si no, parecería un olvido
+    }
     if (anotador(g)) L.push(`✍️ Anota ${anotador(g)}`);
   });
   L.push("");
@@ -813,8 +822,10 @@ const shuffleIds = (arr) => {
   for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
   return a;
 };
+// Las parejas ya definidas (sorteadas o elegidas), mientras jueguen los mismos; null si faltan.
+const ordenDeParejas = (g) => (g.drawnOrder && g.drawnOrder.length === g.playerIds.length && g.drawnOrder.every((id) => g.playerIds.includes(id)) ? g.drawnOrder : null);
 // Orden efectivo de un grupo: el sorteado si existe y sigue vigente
-const groupOrder = (g) => (g.drawnOrder && g.drawnOrder.length === g.playerIds.length && g.drawnOrder.every((id) => g.playerIds.includes(id)) ? g.drawnOrder : g.playerIds);
+const groupOrder = (g) => ordenDeParejas(g) || g.playerIds;
 
 /* ---- TEMPORADAS ----
    Una temporada es un AÑO: la del 2026 son las fechas con date 2026-… Todo lo
@@ -2778,7 +2789,7 @@ function TeeDraw({ g, players, onDraw, canDraw }) {
   const n = g.playerIds.length;
   if (n < 4) return n < 3 ? null : <div style={{ fontSize: 12.5, color: "#7a8780", marginTop: 6 }}>Grupo de 3: se juega individual, sin parejas.</div>;
 
-  const order = g.drawnOrder && g.drawnOrder.length === n && g.drawnOrder.every((id) => g.playerIds.includes(id)) ? g.drawnOrder : null;
+  const order = ordenDeParejas(g);
   const show = spinning ? preview : order;
   const nm = nombresCortos(g.playerIds, players);
   const manual = g.drawnMode === "manual";
@@ -5556,7 +5567,7 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
               </div>
             </div>
             {!allGroupsReady && <div style={{ color: C.red, fontSize: 13, marginTop: 8, textAlign: "right" }}>Cada grupo necesita 3–5 jugadores y un anotador.</div>}
-            <div style={{ fontSize: 12.5, color: "#7a8780", marginTop: 8, textAlign: "right" }}>Aquí solo se confirma quiénes juegan juntos y su salida — las parejas se sortean en el tee, al momento de salir. Al confirmar podrás compartir los grupos por WhatsApp.</div>
+            <div style={{ fontSize: 12.5, color: "#7a8780", marginTop: 8, textAlign: "right" }}>Aquí solo se confirma quiénes juegan juntos y su salida — las parejas se pueden sortear ya o en el tee, al momento de salir. Al confirmar podrás compartir los grupos por WhatsApp, con las parejas si ya están.</div>
           </>
         )}
       </div>
@@ -5788,7 +5799,7 @@ function EventManager({ event, community: comunidadBase, courses, players, me, s
                   <div style={{ fontWeight: 700, fontSize: 14.5, color: C.green }}>
                     {groups.length === 1 ? "1 grupo confirmado" : `${groups.length} grupos confirmados`} · {cuantosJuegan} jugador{cuantosJuegan === 1 ? "" : "es"}
                   </div>
-                  {!hayScores && <div style={{ marginTop: 3 }}>Avísales con quién juega cada uno, por qué hoyo sale y quién anota. Si algo cambia, compártelo otra vez.</div>}
+                  {!hayScores && <div style={{ marginTop: 3 }}>Avísales con quién juega cada uno, por qué hoyo sale y quién anota. Si las parejas ya están, también van. Si algo cambia, compártelo otra vez.</div>}
                 </div>
                 <Btn variant={hayScores ? "ghost" : "gold"} onClick={() => openWhatsApp(gruposShareText(event, { community, course, players,
                   anotador: (x) => (anotadorValido(x) ? resolveName(x.scorerId, players) : ""), enlace: window.location.origin + window.location.pathname }))}>
