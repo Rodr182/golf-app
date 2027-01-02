@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- El logo de GolfBuddy: una G gruesa (el arco abierto a la derecha y su
+       barra); de la barra sale el asta, y la bandera dorada queda arriba de la G.
+       Fondo verde a sangre: cada celular le recorta las esquinas a su manera. -->
+  <rect width="512" height="512" rx="112" fill="#0f3d2e"/>
+  <g id="dibujo">
+    <path d="M 337.7 221 A 118 118 0 1 0 366.9 316.4" fill="none" stroke="#f6f1e3" stroke-width="56"/>
+    <rect x="262" y="286" width="133" height="54" fill="#f6f1e3"/>
+    <rect x="262" y="64" width="14" height="236" rx="7" fill="#f6f1e3"/>
+    <path d="M276 68 L380 98 L276 128 Z" fill="#d4a843"/>
+  </g>
+</svg>
